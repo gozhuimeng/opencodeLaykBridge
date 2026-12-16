@@ -132,4 +132,8 @@ OpenCode 只有在权限规则评估为 `ask` 时才会发出 `permission.asked`
 
 ## 许可证
 
-待定（计划开源）。
+[MIT](./LICENSE)
+
+---
+
+项目由 deepseek-v4.1-flash 完成开发。
