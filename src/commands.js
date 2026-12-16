@@ -119,6 +119,7 @@ function commandErrorHeader(command, subcommand) {
   if (command === "config") {
     if (subcommand === "set" || subcommand === "reset") return "配置修改失败"
     if (subcommand === "describe") return "配置说明查询失败"
+    if (subcommand === "help") return "配置帮助查询失败"
     if (subcommand === "get" || subcommand === "show") return "配置查询失败"
     if (subcommand === "move-project") return "项目配置迁移失败"
     return "命令执行失败"
@@ -159,10 +160,63 @@ function detectSubcommand(tokens) {
       continue
     }
     const lower = token.value.toLowerCase()
-    if (["get", "set", "describe", "reset", "move-project"].includes(lower)) return lower
+    if (["get", "set", "describe", "reset", "move-project", "help"].includes(lower)) return lower
     return "show"
   }
   return "show"
+}
+
+function buildConfigHelp(config, rawPath, deviceName) {
+  const keys = Object.keys(CONFIG_FIELDS)
+  const path = String(rawPath || "").trim().replace(/^\.+|\.+$/g, "")
+  const lower = path.toLowerCase()
+
+  if (!lower) {
+    const lines = []
+    const groups = new Map()
+    for (const key of keys) {
+      const field = CONFIG_FIELDS[key]
+      if (key.includes(".")) {
+        const group = key.split(".")[0]
+        if (!groups.has(group)) groups.set(group, [])
+        groups.get(group).push(key.slice(group.length + 1))
+      } else {
+        lines.push(`${key}（${typeText(field)}，默认值：${formatValue(field.default)}）：${field.description}`)
+      }
+    }
+    for (const [group, children] of groups.entries()) {
+      lines.push(`${group}.*（${children.length} 项）：${children.join("、")}`)
+    }
+    lines.push("", "使用 /config get help <分组> 查看分组配置项", "使用 /config describe <完整键> 查看详细说明与示例")
+    return reply(deviceName, "配置项帮助", lines)
+  }
+
+  const exact = keys.find((key) => key.toLowerCase() === lower)
+  if (exact) return reply(deviceName, formatDescribe(exact).join("\n"))
+
+  const groupPrefix = `${lower}.`
+  let matches = keys.filter((key) => key.toLowerCase().startsWith(groupPrefix))
+  if (matches.length === 0) {
+    matches = keys.filter((key) => key.toLowerCase().startsWith(lower))
+  }
+  if (matches.length === 0) throw new CommandError(`未知配置分组或配置项：${path}`)
+
+  const lines = []
+  for (const key of matches) {
+    const field = CONFIG_FIELDS[key]
+    let current = ""
+    if (config) {
+      try {
+        current = `，当前全局值：${formatValue(getConfigValueInfo(config, key).value)}`
+      } catch {
+        current = ""
+      }
+    }
+    lines.push(`${key}：${field.description}`)
+    lines.push(`  类型：${typeText(field)}，默认值：${formatValue(field.default)}${current}`)
+  }
+  lines.push("使用 /config describe <完整键> 查看详细说明与示例")
+  return reply(deviceName, `配置项帮助 · ${path}`, lines)
 }
 
 function formatConfigValueResult(deviceName, info, scopeText) {
@@ -235,6 +289,8 @@ function helpText() {
   return [
     "/config [--project <引用> | --session <引用>]",
     "/config get [--project <引用> | --session <引用>] <key>",
+    "/config get help [配置分组]",
+    "/config help [配置分组]",
     "/config describe <key>",
     "/config set [--project <引用> | --session <引用>] <key> <value>",
     "/config reset [--project <引用> | --session <引用>] <key>",
@@ -436,13 +492,21 @@ export function createCommandHandler({
 
       if (scopeParsed.positional.length === 0) {
         subcommand = "show"
-      } else if (["get", "set", "describe", "reset", "move-project"].includes(scopeParsed.positional[0].value.toLowerCase())) {
+      } else if (["get", "set", "describe", "reset", "move-project", "help"].includes(scopeParsed.positional[0].value.toLowerCase())) {
         subcommand = scopeParsed.positional[0].value.toLowerCase()
         scopeParsed.positional = scopeParsed.positional.slice(1)
       } else {
         subcommand = "show"
       }
       errorHeader = commandErrorHeader(command, subcommand)
+
+      if (subcommand === "help" || (subcommand === "get" && scopeParsed.positional[0]?.value.toLowerCase() === "help")) {
+        if (scopeParsed.projectRef !== undefined || scopeParsed.sessionRef !== undefined) {
+          throw new CommandError("help 不接受 --project 或 --session")
+        }
+        const helpTokens = subcommand === "help" ? scopeParsed.positional : scopeParsed.positional.slice(1)
+        return buildConfigHelp(initialConfig, helpTokens.map((token) => token.value).join("."), currentDeviceName)
+      }
 
       if ((subcommand === "set" || subcommand === "reset") && !allowConfigChanges) {
         throw new CommandError("inbound.allowConfigChanges 已关闭，禁止通过飞书修改配置")

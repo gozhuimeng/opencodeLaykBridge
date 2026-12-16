@@ -182,11 +182,20 @@ projectHash      = SHA-256(projectDirectory)
 /stop [<会话引用>]
 /config [--project <项目引用> | --session <会话引用>]
 /config get [--project ... | --session ...] <key>
+/config get help [配置分组]
+/config help [配置分组]
 /config describe <key>
 /config set [--project ... | --session ...] <key> <value>
 /config reset [--project ... | --session ...] <key>
 /config move-project <旧项目引用> <新目录>
 ```
+
+配置项发现：
+
+- `/config get help` 或 `/config help`：列出顶层配置项与 `notify`、`lark`、`inbound` 分组；
+- `/config get help notify`：列出 `notify.*` 下所有配置项、类型、默认值、当前全局值；
+- `/config get help notify.auto`：按前缀匹配配置项；
+- `/config get help notify.autoApproved` 或 `/config describe notify.autoApproved`：查看单个配置项详细说明与示例。
 
 项目引用支持：
 

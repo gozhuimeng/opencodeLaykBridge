@@ -154,6 +154,43 @@ test("config describe returns metadata and examples", async () => {
   })
 })
 
+test("config help supports hierarchical discovery", async () => {
+  await withHandler(async ({ handler }) => {
+    const root = await handler("/config get help")
+    assert.match(root, /^\[opencode\] 配置项帮助/)
+    assert.match(root, /autoApprove（布尔值，默认值：false）/)
+    assert.match(root, /notify\.\*（4 项）：permission、autoApproved、completion、failure/)
+    assert.match(root, /lark\.\*（3 项）：enabled、apiBaseUrl、credentialsFile/)
+    assert.match(root, /inbound\.\*（4 项）：enabled、allowedOpenIds、allowedChatIds、allowConfigChanges/)
+    assert.match(root, /\/config get help <分组>/)
+
+    const notify = await handler("/config get help notify")
+    assert.match(notify, /^\[opencode\] 配置项帮助 · notify/)
+    assert.match(notify, /notify\.permission：/)
+    assert.match(notify, /notify\.autoApproved：/)
+    assert.match(notify, /notify\.completion：/)
+    assert.match(notify, /notify\.failure：/)
+    assert.match(notify, /当前全局值：true/)
+
+    const partial = await handler("/config get help notify.auto")
+    assert.match(partial, /notify\.autoApproved：/)
+
+    const field = await handler("/config get help notify.autoApproved")
+    assert.match(field, /^\[opencode\] 配置说明 · notify\.autoApproved/)
+    assert.match(field, /类型：布尔值/)
+
+    const alias = await handler("/config help lark")
+    assert.match(alias, /^\[opencode\] 配置项帮助 · lark/)
+    assert.match(alias, /lark\.apiBaseUrl：/)
+
+    const unknown = await handler("/config get help nonexistent")
+    assert.match(unknown, /配置查询失败\n原因：未知配置分组或配置项：nonexistent/)
+
+    const flags = await handler("/config get --project OpenCodeLarkBridge help")
+    assert.match(flags, /配置查询失败\n原因：help 不接受 --project 或 --session/)
+  })
+})
+
 test("config show lists all keys with sources", async () => {
   await withHandler(async ({ handler }) => {
     const response = await handler("/config")
