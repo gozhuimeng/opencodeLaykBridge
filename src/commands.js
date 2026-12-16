@@ -350,13 +350,14 @@ export function createCommandHandler({
             targetLine = `当前会话：${targetID}（已不存在）`
           }
         }
-        return reply(config.deviceName, "当前状态", [
-          `设备：${config.deviceName || "未设置（单设备）"}`,
+        const statusLines = [
+          ...(config.deviceName ? [`设备：${config.deviceName}`] : []),
           `autoApprove：${config.autoApprove}`,
           `notify.autoApproved：${config.notify.autoApproved}`,
           `inbound.enabled：${config.inbound.enabled}`,
           targetLine,
-        ])
+        ]
+        return reply(config.deviceName, "当前状态", statusLines)
       }
 
       if (command === "use") {

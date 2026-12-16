@@ -226,7 +226,7 @@ test("session commands list, select, prompt, stop, and show status", async () =>
 
       const status = await handler("/status")
       assert.match(status, /当前状态/)
-      assert.match(status, /设备：未设置（单设备）/)
+      assert.doesNotMatch(status, /设备：/)
       assert.match(status, /当前会话：另一个会话/)
     },
     undefined,
@@ -241,6 +241,18 @@ test("session commands list, select, prompt, stop, and show status", async () =>
       interruptSession: async (sessionID, extra) => {
         interrupts.push({ sessionID, ...extra })
       },
+    },
+  )
+})
+
+test("status shows device name only when configured", async () => {
+  await withHandler(
+    async ({ handler }) => {
+      const response = await handler("/status")
+      assert.match(response, /^\[opencode@laptop\] 当前状态\n设备：laptop\n/)
+    },
+    (config) => {
+      config.deviceName = "laptop"
     },
   )
 })
