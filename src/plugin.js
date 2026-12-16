@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { handleOpenCodeEvent } from "./events.js"
+import { startInbound } from "./inbound.js"
 import { createLarkClient } from "./lark.js"
 
 export default Plugin.define({
@@ -9,6 +10,14 @@ export default Plugin.define({
     const larkClient = createLarkClient()
     const directory = ctx.location?.directory
     const projectID = ctx.location?.project?.id
+    let stopInbound
+    const inboundReady = startInbound({ larkClient })
+      .then((stop) => {
+        stopInbound = stop
+      })
+      .catch((error) => {
+        console.error(`[opencode-lark-bridge] inbound start failed: ${error?.message || "unknown error"}`)
+      })
 
     ;(async () => {
       try {
@@ -30,6 +39,9 @@ export default Plugin.define({
       }
     })()
 
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      inboundReady.then(() => stopInbound?.()).catch(() => {})
+    }
   },
 })

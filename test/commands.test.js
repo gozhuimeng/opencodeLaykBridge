@@ -49,7 +49,7 @@ function createResolver() {
   return { resolveProject, resolveSession }
 }
 
-async function withHandler(fn, mutateConfig) {
+async function withHandler(fn, mutateConfig, extraOptions = {}) {
   const dir = await mkdtemp(join(tmpdir(), "lark-bridge-commands-"))
   try {
     const configPath = join(dir, "lark-bridge.json")
@@ -57,7 +57,7 @@ async function withHandler(fn, mutateConfig) {
     config.notify.completion = true
     mutateConfig?.(config)
     await writeConfig(config, configPath)
-    const handler = createCommandHandler({ configPath, ...createResolver() })
+    const handler = createCommandHandler({ configPath, ...createResolver(), ...extraOptions })
     await fn({ handler, configPath })
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -171,4 +171,82 @@ test("invalid operations return friendly errors", async () => {
     const missingValue = await handler("/config set autoApprove")
     assert.match(missingValue, /配置修改失败\n原因：用法：\/config set/)
   })
+})
+
+test("allowConfigChanges false rejects config mutations", async () => {
+  await withHandler(async ({ handler }) => {
+    const setResponse = await handler("/config set autoApprove true", { allowConfigChanges: false })
+    assert.match(setResponse, /配置修改失败\n原因：inbound\.allowConfigChanges 已关闭/)
+    const getResponse = await handler("/config get autoApprove", { allowConfigChanges: false })
+    assert.match(getResponse, /autoApprove = false/)
+  })
+})
+
+test("session commands list, select, prompt, stop, and show status", async () => {
+  const prompts = []
+  const interrupts = []
+  await withHandler(
+    async ({ handler }) => {
+      const sessionsList = [
+        { id: "ses_d80f89b70ffe2YigIchzJRWG1J", title: "修复飞书通知", projectName: "OpenCodeLarkBridge", status: "running" },
+        { id: "ses_d80f00000000000000000000000000", title: "另一个会话", projectName: "OpenCodeLarkBridge", status: "idle" },
+      ]
+      const list = await handler("/sessions 5")
+      assert.match(list, /^\[opencode\] 最近会话/)
+      assert.match(list, /1\. 修复飞书通知 \(ses_d80f89b7…\) \[running\]/)
+      assert.match(list, /项目：OpenCodeLarkBridge/)
+
+      const use = await handler("/use ses_d80f89b7")
+      assert.match(use, /^\[opencode\] 已选择会话/)
+      assert.match(use, /会话：修复飞书通知/)
+
+      const prompt = await handler("/prompt 继续处理")
+      assert.match(prompt, /^\[opencode\] 已发送指令/)
+      assert.equal(prompts.length, 1)
+      assert.deepEqual(prompts[0], { sessionID: "ses_d80f89b70ffe2YigIchzJRWG1J", text: "继续处理" })
+
+      const explicit = await handler("/prompt ses_d80f00000000000000000000000000 新任务")
+      assert.match(explicit, /已发送指令/)
+      assert.equal(prompts[1].sessionID, "ses_d80f00000000000000000000000000")
+      assert.equal(prompts[1].text, "新任务")
+
+      const stop = await handler("/stop")
+      assert.match(stop, /已发送中断请求/)
+      assert.equal(interrupts.length, 1)
+      assert.equal(interrupts[0].sessionID, "ses_d80f00000000000000000000000000")
+
+      const status = await handler("/status")
+      assert.match(status, /当前状态/)
+      assert.match(status, /设备：未设置（单设备）/)
+      assert.match(status, /当前会话：另一个会话/)
+    },
+    undefined,
+    {
+      listSessions: async () => [
+        { id: "ses_d80f89b70ffe2YigIchzJRWG1J", title: "修复飞书通知", projectName: "OpenCodeLarkBridge", status: "running" },
+        { id: "ses_d80f00000000000000000000000000", title: "另一个会话", projectName: "OpenCodeLarkBridge", status: "idle" },
+      ],
+      promptSession: async (sessionID, text, extra) => {
+        prompts.push({ sessionID, text, ...extra })
+      },
+      interruptSession: async (sessionID, extra) => {
+        interrupts.push({ sessionID, ...extra })
+      },
+    },
+  )
+})
+
+test("prompt without target returns guidance and /sessions validates limit", async () => {
+  await withHandler(
+    async ({ handler }) => {
+      const missing = await handler("/prompt 你好")
+      assert.match(missing, /会话操作失败\n原因：未选择会话/)
+      const badLimit = await handler("/sessions abc")
+      assert.match(badLimit, /状态查询失败\n原因：无效的会话数量/)
+      const tooMany = await handler("/sessions 100")
+      assert.match(tooMany, /会话数量必须在 1-50 之间/)
+    },
+    undefined,
+    { listSessions: async () => [] },
+  )
 })

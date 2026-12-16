@@ -107,11 +107,11 @@ export function createLarkClient({ fetchImpl = globalThis.fetch, timeoutMs = DEF
     return data
   }
 
-  async function sendText(text, { apiBaseUrl, credentialsFile }) {
+  async function sendText(text, { apiBaseUrl, credentialsFile, chatId }) {
     const credentials = await readCredentials(credentialsFile)
     const token = await tenantToken({ apiBaseUrl, credentials })
     return sendMessage(apiBaseUrl, token, "/open-apis/im/v1/messages?receive_id_type=chat_id", {
-      receive_id: credentials.chat_id,
+      receive_id: chatId || credentials.chat_id,
       msg_type: "text",
       content: JSON.stringify({ text }),
     })
@@ -126,7 +126,28 @@ export function createLarkClient({ fetchImpl = globalThis.fetch, timeoutMs = DEF
     })
   }
 
-  return { sendText, replyText, _tokenCache: tokenCache }
+  const botCache = new Map()
+
+  async function getBotOpenId({ apiBaseUrl, credentialsFile }) {
+    const credentials = await readCredentials(credentialsFile)
+    const cacheKey = `${apiBaseUrl}|${credentials.app_id}`
+    const cached = botCache.get(cacheKey)
+    if (cached) return cached
+    const token = await tenantToken({ apiBaseUrl, credentials })
+    const data = await requestJson(`${apiBaseUrl}/open-apis/bot/v3/info`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    if (data.code !== 0 || !data.bot?.open_id) {
+      throw new LarkError(`bot info failed: ${data.msg || "unknown error"} (code ${data.code})`, {
+        code: data.code,
+        httpStatus: 200,
+      })
+    }
+    botCache.set(cacheKey, data.bot.open_id)
+    return data.bot.open_id
+  }
+
+  return { sendText, replyText, getBotOpenId, _tokenCache: tokenCache }
 }
 
 export { expandHome }

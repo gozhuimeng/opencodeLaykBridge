@@ -38,11 +38,46 @@ OpenCode 服务端插件：把任务通知和权限请求发送到飞书（Lark�
 3. 权限管理中申请至少：
    - `im:message:send_as_bot`（以应用身份发消息）
    - `im:chat:readonly`（获取机器人所在群列表，用于取得 `chat_id`）
+   - 如需飞书发指令控制：`im:message.p2p_msg:readonly`（单聊消息）和 `im:message.group_at_msg:readonly`（群内 @机器人 消息）
 4. 创建版本并发布应用。
 5. 在飞书群（可以只有自己）设置 → 群机器人 → 添加应用机器人。
 6. 取得群的 `chat_id`（`oc_...`）：
    - 飞书客户端 7.60+：群设置页面查看群 ID；
    - 或调用 `GET /open-apis/im/v1/chats`。
+
+### 启用飞书入站命令（长连接）
+
+1. 在 `lark-bridge.json` 中设置 `inbound.enabled: true` 并保持 OpenCode 运行（飞书后台保存长连接配置时需要客户端在线）。
+2. 开发者后台 → **事件与回调** → **事件配置** → 订阅方式选择 **使用长连接接收事件** → 保存。
+3. 添加事件：**接收消息 v2.0**（`im.message.receive_v1`）。
+4. 创建版本并发布，使权限和事件订阅生效。
+5. 在飞书中给机器人发送 `/whoami` 获取自己的 `open_id` 和 `chat_id`，将 `open_id` 填入 `inbound.allowedOpenIds`（为空时拒绝所有操作）。
+6. 群聊中默认需要 @机器人 才会响应。
+
+## 飞书命令
+
+命令回复默认引用你的原始消息。可用命令：
+
+```text
+/help
+/whoami
+/status
+/sessions [limit]
+/use <会话引用>
+/prompt <文本>
+/prompt <会话引用> <文本>
+/stop [<会话引用>]
+/config [--project <项目引用> | --session <会话引用>]
+/config get [--project ... | --session ...] <key>
+/config describe <key>
+/config set [--project ... | --session ...] <key> <value>
+/config reset [--project ... | --session ...] <key>
+```
+
+- 配置作用域默认全局；`--project` 可填项目名称、完整 `projectID`、唯一前缀或完整目录；`--session` 可填完整 `sessionID` 或唯一片段。
+- `/use` 按聊天保存当前目标会话；`/sessions` 显示最近会话和短引用。
+- 设置 `/config set`、`/config reset` 需 `inbound.allowConfigChanges: true`。
+- 自动读取 OpenCode 本地服务注册信息来查询项目和会话；仅允许 `inbound.allowedOpenIds` 中的用户操作。
 
 ## 配置
 

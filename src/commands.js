@@ -93,6 +93,11 @@ function shortID(id) {
   return id.length > 12 ? `${id.slice(0, 8)}…` : id
 }
 
+function shortSessionID(id) {
+  if (!id) return ""
+  return id.length > 12 ? `${id.slice(0, 12)}…` : id
+}
+
 function reply(deviceName, title, lines = []) {
   const first = `${devicePrefix(deviceName)} ${title}`
   return lines.length ? `${first}\n${lines.join("\n")}` : first
@@ -110,11 +115,15 @@ function describeScope(scopeInfo) {
   return `会话 ${scopeInfo.session?.title || shortID(scopeInfo.sessionID)} (${scopeInfo.sessionID})`
 }
 
-function scopeErrorHeader(command, subcommand) {
-  if (command !== "config") return "命令执行失败"
-  if (subcommand === "set" || subcommand === "reset") return "配置修改失败"
-  if (subcommand === "describe") return "配置说明查询失败"
-  if (subcommand === "get" || subcommand === "show") return "配置查询失败"
+function commandErrorHeader(command, subcommand) {
+  if (command === "config") {
+    if (subcommand === "set" || subcommand === "reset") return "配置修改失败"
+    if (subcommand === "describe") return "配置说明查询失败"
+    if (subcommand === "get" || subcommand === "show") return "配置查询失败"
+    return "命令执行失败"
+  }
+  if (command === "sessions" || command === "status") return "状态查询失败"
+  if (command === "use" || command === "prompt" || command === "stop") return "会话操作失败"
   return "命令执行失败"
 }
 
@@ -233,6 +242,13 @@ function helpText() {
     "/config describe <key>",
     "/config set [--project <引用> | --session <引用>] <key> <value>",
     "/config reset [--project <引用> | --session <引用>] <key>",
+    "/whoami",
+    "/status",
+    "/sessions [limit]",
+    "/use <会话引用>",
+    "/prompt <文本>",
+    "/prompt <会话引用> <文本>",
+    "/stop [<会话引用>]",
     "",
     "作用域不写时为全局；--project 支持项目名、projectID、唯一 projectID 前缀或完整路径；--session 支持完整 sessionID 或唯一前缀/后缀。",
   ].join("\n")
@@ -248,16 +264,27 @@ export function createCommandHandler({
   resolveSession = async (ref) => {
     throw new CommandError(`未知会话：${ref}`)
   },
+  listSessions = async () => {
+    throw new CommandError("会话列表功能不可用")
+  },
+  promptSession = async () => {
+    throw new CommandError("发送指令功能不可用")
+  },
+  interruptSession = async () => {
+    throw new CommandError("中断会话功能不可用")
+  },
 } = {}) {
+  const targets = new Map()
 
-  return async function handleCommand(text) {
+  return async function handleCommand(text, { chatId = "default", allowConfigChanges = true } = {}) {
     if (typeof text !== "string") return null
     const trimmed = text.trim()
     if (!trimmed.startsWith("/")) return null
     const tokenList = tokenize(trimmed.slice(1))
     if (tokenList.length === 0) return null
 
-    let command = tokenList[0].value.toLowerCase()
+    const command = tokenList[0].value.toLowerCase()
+    const args = tokenList.slice(1)
     let subcommand = null
     let errorHeader = "命令执行失败"
     let currentDeviceName = ""
@@ -270,13 +297,118 @@ export function createCommandHandler({
         return reply(currentDeviceName, `命令帮助\n${helpText()}`)
       }
 
+      if (command === "sessions") {
+        errorHeader = commandErrorHeader(command)
+        if (args.length > 1) throw new CommandError("用法：/sessions [limit]")
+        let limit = 10
+        if (args.length === 1) {
+          if (!/^\d+$/.test(args[0].value)) throw new CommandError(`无效的会话数量：${args[0].value}`)
+          limit = Number(args[0].value)
+          if (limit < 1 || limit > 50) throw new CommandError("会话数量必须在 1-50 之间")
+        }
+        const sessions = await listSessions(limit)
+        if (!sessions || sessions.length === 0) return reply(currentDeviceName, "最近会话\n暂无会话")
+        const lines = []
+        sessions.forEach((session, index) => {
+          lines.push(
+            `${index + 1}. ${session.title || "(未命名会话)"} (${shortSessionID(session.id)}) [${session.status || "idle"}]`,
+          )
+          lines.push(`   项目：${session.projectName || "(未知项目)"}`)
+        })
+        return reply(currentDeviceName, "最近会话", lines)
+      }
+
+      if (command === "status") {
+        errorHeader = commandErrorHeader(command)
+        if (args.length > 0) throw new CommandError("用法：/status")
+        const config = await readConfigFn(configPath)
+        currentDeviceName = config.deviceName
+        const targetID = targets.get(chatId)
+        let targetLine = "当前会话：未选择"
+        if (targetID) {
+          try {
+            const session = await resolveSession(targetID)
+            targetLine = `当前会话：${session.title || "(未命名会话)"} (${session.id})\n项目：${session.project?.name || ""}`
+          } catch {
+            targetLine = `当前会话：${targetID}（已不存在）`
+          }
+        }
+        return reply(config.deviceName, "当前状态", [
+          `设备：${config.deviceName || "未设置（单设备）"}`,
+          `autoApprove：${config.autoApprove}`,
+          `notify.autoApproved：${config.notify.autoApproved}`,
+          `inbound.enabled：${config.inbound.enabled}`,
+          targetLine,
+        ])
+      }
+
+      if (command === "use") {
+        errorHeader = commandErrorHeader(command)
+        if (args.length !== 1) throw new CommandError("用法：/use <会话引用>")
+        const session = await resolveSession(args[0].value)
+        targets.set(chatId, session.id)
+        return reply(currentDeviceName, "已选择会话", [
+          `会话：${session.title || "(未命名会话)"}`,
+          `项目：${session.project?.name || ""}`,
+          `ID：${session.id}`,
+        ])
+      }
+
+      if (command === "prompt") {
+        errorHeader = commandErrorHeader(command)
+        if (args.length === 0) throw new CommandError("用法：/prompt [<会话引用>] <文本>")
+        const targetID = targets.get(chatId)
+        let session
+        let promptText
+        const first = args[0].value
+        const looksExplicit = first.startsWith("ses_")
+        if (looksExplicit && args.length >= 2) {
+          session = await resolveSession(first)
+          promptText = args.slice(1).map((token) => token.value).join(" ")
+        } else if (targetID) {
+          session = await resolveSession(targetID)
+          promptText = args.map((token) => token.value).join(" ")
+        } else if (args.length >= 2) {
+          session = await resolveSession(first)
+          promptText = args.slice(1).map((token) => token.value).join(" ")
+        } else {
+          throw new CommandError("未选择会话；请先使用 /use <会话引用>，或使用 /prompt <会话引用> <文本>")
+        }
+        if (!promptText.trim()) throw new CommandError("发送的文本不能为空")
+        targets.set(chatId, session.id)
+        await promptSession(session.id, promptText)
+        return reply(currentDeviceName, "已发送指令", [
+          `会话：${session.title || "(未命名会话)"}`,
+          `项目：${session.project?.name || ""}`,
+          `ID：${session.id}`,
+        ])
+      }
+
+      if (command === "stop") {
+        errorHeader = commandErrorHeader(command)
+        if (args.length > 1) throw new CommandError("用法：/stop [<会话引用>]")
+        let session
+        if (args.length === 1) {
+          session = await resolveSession(args[0].value)
+        } else {
+          const targetID = targets.get(chatId)
+          if (!targetID) throw new CommandError("未选择会话；请先使用 /use <会话引用>，或使用 /stop <会话引用>")
+          session = await resolveSession(targetID)
+        }
+        await interruptSession(session.id)
+        return reply(currentDeviceName, "已发送中断请求", [
+          `会话：${session.title || "(未命名会话)"}`,
+          `项目：${session.project?.name || ""}`,
+          `ID：${session.id}`,
+        ])
+      }
+
       if (command !== "config") {
         return reply(currentDeviceName, `未知命令：/${command}\n发送 /help 查看帮助`)
       }
 
-      const configTokens = tokenList.slice(1)
-      errorHeader = scopeErrorHeader(command, detectSubcommand(configTokens))
-      const scopeParsed = parseScope(configTokens)
+      errorHeader = commandErrorHeader(command, detectSubcommand(args))
+      const scopeParsed = parseScope(args)
 
       if (scopeParsed.positional.length === 0) {
         subcommand = "show"
@@ -286,7 +418,11 @@ export function createCommandHandler({
       } else {
         subcommand = "show"
       }
-      errorHeader = scopeErrorHeader(command, subcommand)
+      errorHeader = commandErrorHeader(command, subcommand)
+
+      if ((subcommand === "set" || subcommand === "reset") && !allowConfigChanges) {
+        throw new CommandError("inbound.allowConfigChanges 已关闭，禁止通过飞书修改配置")
+      }
 
       if (subcommand === "describe") {
         if (scopeParsed.projectRef !== undefined || scopeParsed.sessionRef !== undefined) {
@@ -382,8 +518,7 @@ export function createCommandHandler({
       }
     } catch (error) {
       const message = error?.message || "unknown error"
-      const header = errorHeader === "命令执行失败" ? "命令执行失败" : errorHeader
-      return reply(currentDeviceName, `${header}\n原因：${message}`)
+      return reply(currentDeviceName, `${errorHeader}\n原因：${message}`)
     }
   }
 }
