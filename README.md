@@ -4,9 +4,10 @@ OpenCode 服务端插件：把任务通知和权限请求发送到飞书（Lark�
 
 ## 功能
 
-- 飞书应用机器人通知：任务完成、任务失败、权限请求
+- 飞书应用机器人通知：任务完成、任务失败、任务中断、会话压缩开始/完成/失败、权限请求
 - `autoApprove`：对 `permission.asked` 自动回复 `decision: "once"`（不绕过显式 `deny`，不保存持久化 allow 规则）
 - `notify.autoApproved`：单独控制自动批准权限时的审计通知
+- 压缩/中断通知独立开关：`notify.compactionStarted`、`notify.compactionEnded`、`notify.compactionFailed`、`notify.interrupted`
 - `deviceName` 可空：为空或未配置时视为单设备，通知前缀为 `[opencode]`；配置后显示 `[opencode@设备名]`
 - 飞书长连接入站命令：`/config`、`/sessions`、`/use`、`/prompt`、`/stop`、`/status`、`/whoami`
 - 配置支持 **全局 / 项目 / 会话** 三级覆盖
@@ -101,7 +102,11 @@ npm run build
     "permission": false,
     "autoApproved": false,
     "completion": true,
-    "failure": true
+    "failure": true,
+    "compactionStarted": false,
+    "compactionEnded": false,
+    "compactionFailed": true,
+    "interrupted": false
   },
   "lark": {
     "enabled": true,
@@ -128,6 +133,10 @@ npm run build
 | `notify.autoApproved` | `false` | 自动批准权限时的通知开关 |
 | `notify.completion` | `true` | 任务完成通知 |
 | `notify.failure` | `true` | 任务失败通知 |
+| `notify.compactionStarted` | `false` | 会话压缩开始通知（自动/手动） |
+| `notify.compactionEnded` | `false` | 会话压缩完成通知（含模型、摘要、用量） |
+| `notify.compactionFailed` | `true` | 会话压缩失败通知（含错误原因） |
+| `notify.interrupted` | `false` | 任务中断通知（`/stop`、服务关闭、被新请求取代、长时间无活动） |
 | `lark.enabled` | `true` | 飞书通道开关 |
 | `lark.apiBaseUrl` | `https://open.feishu.cn` | 国际版可改为 `https://open.larksuite.com` |
 | `lark.credentialsFile` | 见上 | 凭据文件路径 |
@@ -261,6 +270,34 @@ ID：ses_xxx
 资源：uv run pytest
 ID：ses_xxx
 ```
+
+会话压缩（`notify.compactionEnded` 开启时）：
+
+```text
+[opencode@laptop] 会话压缩完成 · 自动
+会话：修复飞书通知
+项目：OpenCodeLarkBridge
+模型：anthropic/claude-sonnet-4
+摘要：压缩后的会话摘要…
+用量：输入 1200 / 输出 300
+费用：$0.0123
+ID：ses_xxx
+```
+
+- 压缩方式为 `自动` 或 `手动`；摘要过长会截断，换行会合并为空格。
+- 压缩失败通知标题为 `会话压缩失败 · 自动/手动`，并显示 `错误：...`。
+- 压缩开始通知标题为 `会话压缩开始 · 自动/手动`。
+
+任务中断（`notify.interrupted` 开启时）：
+
+```text
+[opencode@laptop] 任务中断 · 用户
+会话：修复飞书通知
+项目：OpenCodeLarkBridge
+ID：ses_xxx
+```
+
+中断原因对应：`user` → 用户、`shutdown` → 服务关闭、`superseded` → 被新请求取代、`inactivity` → 长时间无活动。
 
 会话标题在第二行，项目在第三行，`sessionID` 放在最后。
 

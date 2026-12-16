@@ -19,6 +19,10 @@ const DEFAULT_NOTIFY = {
   autoApproved: false,
   completion: true,
   failure: true,
+  compactionStarted: false,
+  compactionEnded: false,
+  compactionFailed: true,
+  interrupted: false,
 }
 
 const DEFAULT_LARK = {
@@ -89,6 +93,35 @@ export const CONFIG_FIELDS = {
     default: true,
     description: "会话任务失败时是否发送飞书通知。",
     examples: ["/config set notify.failure false"],
+    scopes: ALL_SCOPES,
+  },
+  "notify.compactionStarted": {
+    type: "boolean",
+    default: false,
+    description: "会话压缩开始时是否发送飞书通知（自动压缩和手动压缩均适用）。",
+    examples: ["/config set notify.compactionStarted true"],
+    notes: "压缩开始事件较频繁时可按需保持关闭",
+    scopes: ALL_SCOPES,
+  },
+  "notify.compactionEnded": {
+    type: "boolean",
+    default: false,
+    description: "会话压缩完成时是否发送飞书通知，包含压缩方式、模型、摘要和用量等信息。",
+    examples: ["/config set notify.compactionEnded true"],
+    scopes: ALL_SCOPES,
+  },
+  "notify.compactionFailed": {
+    type: "boolean",
+    default: true,
+    description: "会话压缩失败时是否发送飞书通知，包含错误原因及可用的用量信息。",
+    examples: ["/config set notify.compactionFailed false"],
+    scopes: ALL_SCOPES,
+  },
+  "notify.interrupted": {
+    type: "boolean",
+    default: false,
+    description: "会话任务执行被中断时是否发送飞书通知（如 /stop、服务关闭、被新请求取代或长时间无活动）。",
+    examples: ["/config set notify.interrupted true"],
     scopes: ALL_SCOPES,
   },
   "lark.enabled": {
@@ -208,6 +241,10 @@ export function normalizeConfig(raw) {
   config.notify.autoApproved = normalizeBoolean(notifyInput.autoApproved, config.notify.autoApproved)
   config.notify.completion = normalizeBoolean(notifyInput.completion, normalizeBoolean(legacyNotify.completion, config.notify.completion))
   config.notify.failure = normalizeBoolean(notifyInput.failure, normalizeBoolean(legacyNotify.failure, config.notify.failure))
+  config.notify.compactionStarted = normalizeBoolean(notifyInput.compactionStarted, config.notify.compactionStarted)
+  config.notify.compactionEnded = normalizeBoolean(notifyInput.compactionEnded, config.notify.compactionEnded)
+  config.notify.compactionFailed = normalizeBoolean(notifyInput.compactionFailed, config.notify.compactionFailed)
+  config.notify.interrupted = normalizeBoolean(notifyInput.interrupted, config.notify.interrupted)
 
   const larkInput = isObject(input.lark) ? input.lark : {}
   config.lark.enabled = normalizeBoolean(larkInput.enabled, config.lark.enabled)

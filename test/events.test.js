@@ -157,6 +157,140 @@ test("session completion and failure notifications include device/session/projec
   })
 })
 
+test("compaction and interruption notifications follow configuration switches", async () => {
+  await withConfig(
+    (config) => {
+      config.notify.compactionStarted = true
+      config.notify.compactionEnded = true
+      config.notify.compactionFailed = false
+      config.notify.interrupted = true
+    },
+    async (configPath) => {
+      const { ctx } = createContext()
+      const sent = []
+      const larkClient = { sendText: async (text) => sent.push(text) }
+      const send = (event) =>
+        handleOpenCodeEvent({
+          event,
+          ctx,
+          larkClient,
+          configPath,
+          directory: "/work/project-one",
+          projectID: "p1",
+        })
+
+      await send({ type: "session.compaction.started", data: { sessionID: session.id, reason: "auto" } })
+      await send({
+        type: "session.compaction.ended",
+        data: {
+          sessionID: session.id,
+          reason: "manual",
+          text: "压缩摘要",
+          model: { id: "claude-sonnet-4", providerID: "anthropic" },
+          tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+          cost: 0.002,
+        },
+      })
+      await send({
+        type: "session.compaction.failed",
+        data: { sessionID: session.id, reason: "auto", error: { type: "timeout", message: "压缩超时" } },
+      })
+      await send({ type: "session.execution.interrupted", data: { sessionID: session.id, reason: "user" } })
+
+      assert.equal(sent.length, 3)
+      assert.equal(
+        sent[0],
+        "[opencode@laptop] 会话压缩开始 · 自动\n会话：测试会话\n项目：project-one\nID：ses_test",
+      )
+      assert.equal(
+        sent[1],
+        [
+          "[opencode@laptop] 会话压缩完成 · 手动",
+          "会话：测试会话",
+          "项目：project-one",
+          "模型：anthropic/claude-sonnet-4",
+          "摘要：压缩摘要",
+          "用量：输入 100 / 输出 20",
+          "费用：$0.002",
+          "ID：ses_test",
+        ].join("\n"),
+      )
+      assert.equal(
+        sent[2],
+        "[opencode@laptop] 任务中断 · 用户\n会话：测试会话\n项目：project-one\nID：ses_test",
+      )
+    },
+  )
+})
+
+test("compaction failed notifies by default while started/ended/interrupted are silent by default", async () => {
+  await withConfig(undefined, async (configPath) => {
+    const { ctx } = createContext()
+    const sent = []
+    const larkClient = { sendText: async (text) => sent.push(text) }
+    const send = (event) =>
+      handleOpenCodeEvent({
+        event,
+        ctx,
+        larkClient,
+        configPath,
+        directory: "/work/project-one",
+        projectID: "p1",
+      })
+
+    await send({ type: "session.compaction.started", data: { sessionID: session.id, reason: "auto" } })
+    await send({ type: "session.compaction.ended", data: { sessionID: session.id, reason: "auto", text: "x" } })
+    await send({ type: "session.execution.interrupted", data: { sessionID: session.id, reason: "user" } })
+    assert.equal(sent.length, 0)
+
+    await send({
+      type: "session.compaction.failed",
+      data: { sessionID: session.id, reason: "auto", error: { type: "timeout", message: "压缩超时" } },
+    })
+    assert.equal(sent.length, 1)
+    assert.equal(
+      sent[0],
+      "[opencode@laptop] 会话压缩失败 · 自动\n会话：测试会话\n项目：project-one\n错误：压缩超时\nID：ses_test",
+    )
+  })
+})
+
+test("compaction and interruption notifications respect session overrides", async () => {
+  await withConfig(
+    (config) => {
+      config.notify.interrupted = false
+      const hash = projectHash("/work/project-one")
+      config.sessions.ses_test = {
+        projectHash: hash,
+        title: "测试会话",
+        overrides: { notify: { interrupted: true, compactionFailed: false } },
+      }
+    },
+    async (configPath) => {
+      const { ctx } = createContext()
+      const sent = []
+      const larkClient = { sendText: async (text) => sent.push(text) }
+      const send = (event) =>
+        handleOpenCodeEvent({
+          event,
+          ctx,
+          larkClient,
+          configPath,
+          directory: "/work/project-one",
+          projectID: "p1",
+        })
+
+      await send({ type: "session.execution.interrupted", data: { sessionID: session.id, reason: "superseded" } })
+      await send({
+        type: "session.compaction.failed",
+        data: { sessionID: session.id, reason: "auto", error: { type: "timeout", message: "压缩超时" } },
+      })
+      assert.equal(sent.length, 1)
+      assert.match(sent[0], /^\[opencode@laptop\] 任务中断 · 被新请求取代\n/)
+    },
+  )
+})
+
 test("child sessions and mismatched locations are ignored", async () => {
   await withConfig(undefined, async (configPath) => {
     const { ctx } = createContext()

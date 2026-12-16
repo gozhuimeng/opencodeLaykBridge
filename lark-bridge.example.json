@@ -6,7 +6,11 @@
     "permission": false,
     "autoApproved": false,
     "completion": true,
-    "failure": true
+    "failure": true,
+    "compactionStarted": false,
+    "compactionEnded": false,
+    "compactionFailed": true,
+    "interrupted": false
   },
   "lark": {
     "enabled": true,

@@ -86,6 +86,94 @@ test("renderNotification formats auto-approved and pending permissions", () => {
   )
 })
 
+test("renderNotification formats compaction started, ended, and failed", () => {
+  const started = createNotification({
+    type: "session.compaction.started",
+    deviceName: "laptop",
+    session,
+    data: { reason: "manual" },
+  })
+  assert.equal(
+    renderNotification(started),
+    [
+      "[opencode@laptop] 会话压缩开始 · 手动",
+      "会话：修复飞书通知",
+      "项目：OpenCodeLarkBridge",
+      "ID：ses_d80f89b70ffe2YigIchzJRWG1J",
+    ].join("\n"),
+  )
+
+  const ended = createNotification({
+    type: "session.compaction.ended",
+    deviceName: "",
+    session,
+    data: {
+      reason: "auto",
+      model: "anthropic/claude-sonnet-4",
+      summary: "第一行\n  第二行",
+      tokens: { input: 1200, output: 300, reasoning: 50, cache: { read: 100, write: 20 } },
+      cost: 0.0123,
+    },
+  })
+  assert.equal(
+    renderNotification(ended),
+    [
+      "[opencode] 会话压缩完成 · 自动",
+      "会话：修复飞书通知",
+      "项目：OpenCodeLarkBridge",
+      "模型：anthropic/claude-sonnet-4",
+      "摘要：第一行 第二行",
+      "用量：输入 1200 / 输出 300 / 推理 50 / 缓存 120",
+      "费用：$0.0123",
+      "ID：ses_d80f89b70ffe2YigIchzJRWG1J",
+    ].join("\n"),
+  )
+
+  const failed = createNotification({
+    type: "session.compaction.failed",
+    deviceName: "laptop",
+    session,
+    data: { reason: "auto", error: "压缩模型超时", cost: 0.001 },
+  })
+  assert.equal(
+    renderNotification(failed),
+    [
+      "[opencode@laptop] 会话压缩失败 · 自动",
+      "会话：修复飞书通知",
+      "项目：OpenCodeLarkBridge",
+      "错误：压缩模型超时",
+      "费用：$0.001",
+      "ID：ses_d80f89b70ffe2YigIchzJRWG1J",
+    ].join("\n"),
+  )
+})
+
+test("renderNotification formats interrupted reasons", () => {
+  const userInterrupted = createNotification({
+    type: "session.interrupted",
+    deviceName: "laptop",
+    session,
+    data: { reason: "user" },
+  })
+  assert.equal(
+    renderNotification(userInterrupted),
+    [
+      "[opencode@laptop] 任务中断 · 用户",
+      "会话：修复飞书通知",
+      "项目：OpenCodeLarkBridge",
+      "ID：ses_d80f89b70ffe2YigIchzJRWG1J",
+    ].join("\n"),
+  )
+
+  const shutdown = createNotification({
+    type: "session.interrupted",
+    deviceName: "",
+    session,
+    data: { reason: "shutdown" },
+  })
+  assert.match(renderNotification(shutdown), /^\[opencode\] 任务中断 · 服务关闭\n/)
+})
+
 test("truncateText limits long values", () => {
   const value = "a".repeat(1000)
   const truncated = truncateText(value, 100)

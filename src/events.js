@@ -17,6 +17,70 @@ function sessionInfo(session, sessionID, fallbackDirectory) {
   }
 }
 
+function errorMessage(error) {
+  if (typeof error === "string" && error.trim()) return error.trim()
+  if (error && typeof error === "object") {
+    if (typeof error.message === "string" && error.message.trim()) return error.message.trim()
+    if (typeof error.type === "string" && error.type.trim()) return error.type.trim()
+  }
+  return "unknown error"
+}
+
+function formatModel(model) {
+  if (typeof model === "string") return model.trim()
+  if (!model || typeof model !== "object") return ""
+  const id = typeof model.id === "string" ? model.id.trim() : ""
+  const providerID = typeof model.providerID === "string" ? model.providerID.trim() : ""
+  const variant = typeof model.variant === "string" ? model.variant.trim() : ""
+  const base = providerID && id ? `${providerID}/${id}` : id || providerID
+  if (!base) return ""
+  return variant ? `${base} (${variant})` : base
+}
+
+const SESSION_NOTIFY_EVENTS = {
+  "session.execution.succeeded": {
+    configKey: "completion",
+    type: "session.completed",
+    data: () => ({}),
+  },
+  "session.execution.failed": {
+    configKey: "failure",
+    type: "session.failed",
+    data: (data) => ({ error: errorMessage(data.error) }),
+  },
+  "session.execution.interrupted": {
+    configKey: "interrupted",
+    type: "session.interrupted",
+    data: (data) => ({ reason: data.reason || "" }),
+  },
+  "session.compaction.started": {
+    configKey: "compactionStarted",
+    type: "session.compaction.started",
+    data: (data) => ({ reason: data.reason || "" }),
+  },
+  "session.compaction.ended": {
+    configKey: "compactionEnded",
+    type: "session.compaction.ended",
+    data: (data) => ({
+      reason: data.reason || "",
+      model: formatModel(data.model),
+      summary: typeof data.text === "string" ? data.text : "",
+      tokens: data.tokens,
+      cost: data.cost,
+    }),
+  },
+  "session.compaction.failed": {
+    configKey: "compactionFailed",
+    type: "session.compaction.failed",
+    data: (data) => ({
+      reason: data.reason || "",
+      error: errorMessage(data.error),
+      tokens: data.tokens,
+      cost: data.cost,
+    }),
+  },
+}
+
 export async function handleOpenCodeEvent({
   event,
   ctx,
@@ -101,9 +165,11 @@ export async function handleOpenCodeEvent({
     return
   }
 
-  if (event.type !== "session.execution.succeeded" && event.type !== "session.execution.failed") return
+  const spec = SESSION_NOTIFY_EVENTS[event.type]
+  if (!spec) return
 
-  const sessionID = event.data?.sessionID
+  const eventData = event.data || {}
+  const sessionID = eventData.sessionID
   const session = await lookup(sessionID)
   if (!session) return
   if (session.parentID) return
@@ -119,15 +185,13 @@ export async function handleOpenCodeEvent({
     projectHash: projectHash(sessionDirectory(session, directory)),
     sessionID,
   })
-  const succeeded = event.type === "session.execution.succeeded"
-  const shouldNotify = succeeded ? effective.notify.completion : effective.notify.failure
-  if (!shouldNotify) return
+  if (!effective.notify[spec.configKey]) return
 
   const notification = createNotification({
-    type: succeeded ? "session.completed" : "session.failed",
+    type: spec.type,
     deviceName: effective.deviceName,
     session: sessionInfo(session, sessionID, directory),
-    data: succeeded ? {} : { error: event.data?.error?.message || "unknown error" },
+    data: spec.data(eventData),
   })
   await sendNotification(notification, effective)
 }

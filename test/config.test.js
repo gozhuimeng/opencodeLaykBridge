@@ -42,7 +42,16 @@ test("normalizeConfig migrates legacy fields and legacy project directories", ()
   })
   assert.equal(config.configVersion, 2)
   assert.equal(config.autoApprove, true)
-  assert.deepEqual(config.notify, { permission: false, autoApproved: false, completion: false, failure: true })
+  assert.deepEqual(config.notify, {
+    permission: false,
+    autoApproved: false,
+    completion: false,
+    failure: true,
+    compactionStarted: false,
+    compactionEnded: false,
+    compactionFailed: true,
+    interrupted: false,
+  })
   assert.equal(config.lark.apiBaseUrl, "https://open.feishu.cn")
   assert.deepEqual(config.inbound, {
     enabled: false,
@@ -214,9 +223,34 @@ test("config keys are case-insensitive and canonicalized to camelCase", () => {
   assert.equal(config.notify.completion, true)
 })
 
+test("compaction and interruption notification keys are case-insensitive and normalized", () => {
+  assert.equal(resolveConfigKey("NOTIFY.COMPACTIONSTARTED"), "notify.compactionStarted")
+  assert.equal(resolveConfigKey("notify.compactionended"), "notify.compactionEnded")
+  assert.equal(resolveConfigKey("Notify.CompactionFailed"), "notify.compactionFailed")
+  assert.equal(resolveConfigKey("NOTIFY.INTERRUPTED"), "notify.interrupted")
+  assert.equal(parseConfigValue("NOTIFY.INTERRUPTED", "ON"), true)
+
+  const config = normalizeConfig({
+    notify: {
+      compactionStarted: true,
+      compactionEnded: true,
+      compactionFailed: false,
+      interrupted: true,
+    },
+  })
+  assert.equal(config.notify.compactionStarted, true)
+  assert.equal(config.notify.compactionEnded, true)
+  assert.equal(config.notify.compactionFailed, false)
+  assert.equal(config.notify.interrupted, true)
+
+  setConfigValue(config, { scope: "global", key: "NOTIFY.COMPACTIONENDED", value: false })
+  assert.equal(config.notify.compactionEnded, false)
+  assert.equal(Object.prototype.hasOwnProperty.call(config.notify, "compactionEnded"), true)
+})
+
 test("all user-facing config keys have metadata", () => {
   const keys = Object.keys(CONFIG_FIELDS)
-  assert.equal(keys.length, 13)
+  assert.equal(keys.length, 17)
   for (const key of keys) {
     const field = CONFIG_FIELDS[key]
     assert.ok(field.description)

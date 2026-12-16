@@ -99,6 +99,32 @@ test("config get and set work globally", async () => {
   })
 })
 
+test("compaction and interruption config keys are discoverable and case-insensitive", async () => {
+  await withHandler(async ({ handler }) => {
+    const initial = await handler("/config get NOTIFY.COMPACTIONFAILED")
+    assert.match(initial, /^\[opencode\] 配置查询\nnotify\.compactionFailed = true/)
+    assert.match(initial, /类型：布尔值/)
+    assert.match(initial, /来源：全局/)
+
+    const set = await handler("/config set NOTIFY.COMPACTIONENDED ON")
+    assert.match(set, /notify\.compactionEnded: false → true/)
+    const get = await handler("/config get notify.compactionended")
+    assert.match(get, /notify\.compactionEnded = true/)
+
+    const prefixHelp = await handler("/config help notify.compaction")
+    assert.match(prefixHelp, /notify\.compactionStarted：/)
+    assert.match(prefixHelp, /notify\.compactionEnded：/)
+    assert.match(prefixHelp, /notify\.compactionFailed：/)
+
+    const describe = await handler("/config describe NOTIFY.INTERRUPTED")
+    assert.match(describe, /配置说明 · notify\.interrupted/)
+    assert.match(describe, /默认值：false/)
+
+    const reset = await handler("/config reset notify.compactionEnded")
+    assert.match(reset, /notify\.compactionEnded: true → false/)
+  })
+})
+
 test("config set deviceName changes subsequent reply prefix and empty clears it", async () => {
   await withHandler(async ({ handler }) => {
     const set = await handler("/config set deviceName laptop")
@@ -190,7 +216,7 @@ test("config help supports hierarchical discovery", async () => {
     const root = await handler("/config help")
     assert.match(root, /^\[opencode\] 配置项帮助/)
     assert.match(root, /autoApprove（布尔值，默认值：false）/)
-    assert.match(root, /notify\.\*（4 项）：permission、autoApproved、completion、failure/)
+    assert.match(root, /notify\.\*（8 项）：permission、autoApproved、completion、failure、compactionStarted、compactionEnded、compactionFailed、interrupted/)
     assert.match(root, /lark\.\*（3 项）：enabled、apiBaseUrl、credentialsFile/)
     assert.match(root, /inbound\.\*（4 项）：enabled、allowedOpenIds、allowedChatIds、allowConfigChanges/)
     assert.match(root, /\/config help <分组>/)
@@ -201,6 +227,10 @@ test("config help supports hierarchical discovery", async () => {
     assert.match(notify, /notify\.autoApproved：/)
     assert.match(notify, /notify\.completion：/)
     assert.match(notify, /notify\.failure：/)
+    assert.match(notify, /notify\.compactionStarted：/)
+    assert.match(notify, /notify\.compactionEnded：/)
+    assert.match(notify, /notify\.compactionFailed：/)
+    assert.match(notify, /notify\.interrupted：/)
     assert.match(notify, /当前全局值：true/)
 
     const partial = await handler("/config help notify.auto")
