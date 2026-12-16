@@ -1,0 +1,18 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# Local environment and secrets
+.env
+.env.*
+*.secret
+secrets/
+*.pem
+*.key
+
+# Logs and editor files
+*.log
+.DS_Store
+.idea/
+.vscode/
