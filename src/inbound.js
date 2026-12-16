@@ -151,6 +151,27 @@ export function createInboundProcessor({
   }
 }
 
+async function loadLarkSdk(sdkLoader) {
+  if (sdkLoader) return sdkLoader()
+  try {
+    return await import("@larksuiteoapi/node-sdk")
+  } catch (firstError) {
+    const candidates = [
+      new URL("../node_modules/@larksuiteoapi/node-sdk/lib/index.js", import.meta.url).href,
+      new URL("../../@larksuiteoapi/node-sdk/lib/index.js", import.meta.url).href,
+    ]
+    let lastError = firstError
+    for (const candidate of candidates) {
+      try {
+        return await import(candidate)
+      } catch (error) {
+        lastError = error
+      }
+    }
+    throw lastError
+  }
+}
+
 async function readLarkCredentials(credentialsFile) {
   const path = resolveConfigPath(credentialsFile)
   const parsed = JSON.parse(await readFile(path, "utf8"))

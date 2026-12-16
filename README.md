@@ -13,7 +13,14 @@ OpenCode 服务端插件：把任务通知和权限请求发送到飞书（Lark�
 
 ## 安装
 
-本地开发时在 `~/.config/opencode/opencode.json` 中加载本目录：
+本地开发时先安装依赖并构建打包产物（`dist/index.js`，包含飞书 SDK）：
+
+```bash
+npm install
+npm run build
+```
+
+然后在 `~/.config/opencode/opencode.json` 中加载本目录：
 
 ```json
 {
@@ -23,7 +30,7 @@ OpenCode 服务端插件：把任务通知和权限请求发送到飞书（Lark�
 }
 ```
 
-后续发布 npm 后可改为包名：
+构建产物 `dist/` 不提交到 Git；发布 npm 时 `prepack` 会自动执行构建。后续发布 npm 后可改为包名：
 
 ```json
 {
@@ -179,6 +186,8 @@ ID：ses_xxx
 ## 开发
 
 ```bash
+npm install
+npm run build
 npm test
 ```
 
