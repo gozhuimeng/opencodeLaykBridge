@@ -187,7 +187,7 @@ function buildConfigHelp(config, rawPath, deviceName) {
     for (const [group, children] of groups.entries()) {
       lines.push(`${group}.*（${children.length} 项）：${children.join("、")}`)
     }
-    lines.push("", "使用 /config get help <分组> 查看分组配置项", "使用 /config describe <完整键> 查看详细说明与示例")
+    lines.push("", "使用 /config help <分组> 查看分组配置项", "使用 /config describe <完整键> 查看详细说明与示例")
     return reply(deviceName, "配置项帮助", lines)
   }
 
@@ -289,7 +289,6 @@ function helpText() {
   return [
     "/config [--project <引用> | --session <引用>]",
     "/config get [--project <引用> | --session <引用>] <key>",
-    "/config get help [配置分组]",
     "/config help [配置分组]",
     "/config describe <key>",
     "/config set [--project <引用> | --session <引用>] <key> <value>",
@@ -500,12 +499,11 @@ export function createCommandHandler({
       }
       errorHeader = commandErrorHeader(command, subcommand)
 
-      if (subcommand === "help" || (subcommand === "get" && scopeParsed.positional[0]?.value.toLowerCase() === "help")) {
+      if (subcommand === "help") {
         if (scopeParsed.projectRef !== undefined || scopeParsed.sessionRef !== undefined) {
           throw new CommandError("help 不接受 --project 或 --session")
         }
-        const helpTokens = subcommand === "help" ? scopeParsed.positional : scopeParsed.positional.slice(1)
-        return buildConfigHelp(initialConfig, helpTokens.map((token) => token.value).join("."), currentDeviceName)
+        return buildConfigHelp(initialConfig, scopeParsed.positional.map((token) => token.value).join("."), currentDeviceName)
       }
 
       if ((subcommand === "set" || subcommand === "reset") && !allowConfigChanges) {
