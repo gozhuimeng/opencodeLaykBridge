@@ -133,7 +133,27 @@ npm run build
 | `lark.credentialsFile` | 见上 | 凭据文件路径 |
 | `inbound.*` | 见上 | 飞书入站命令与白名单 |
 
-### 3. 项目 hash 与级别
+### 3. 配置键大小写
+
+配置键输入大小写不敏感，命令行和帮助查询都会归一化为原始驼峰命名：
+
+```text
+/config get NOTIFY.AUTOAPPROVED
+/config set autoapprove true
+/config describe DEVICENAME
+```
+
+内部配置、写回 JSON 和提示输出始终使用原始驼峰键名：
+
+```text
+notify.autoApproved
+autoApprove
+deviceName
+```
+
+布尔值同样大小写不敏感（`TRUE`、`On` 等）；字符串/路径等配置值保留原始大小写。
+
+### 4. 项目 hash 与级别
 
 项目键由目录路径计算：
 

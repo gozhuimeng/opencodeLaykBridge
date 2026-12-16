@@ -2,12 +2,12 @@ import { basename } from "node:path"
 import {
   CONFIG_FIELDS,
   CONFIG_PATH,
-  ConfigError,
   describeConfigField,
   formatValue,
   getAllConfigValueInfos,
   getConfigValueInfo,
   parseConfigValue,
+  resolveConfigKey,
   readConfig,
   resetConfigValue,
   setConfigValue,
@@ -131,7 +131,7 @@ function commandErrorHeader(command, subcommand) {
 
 function formatDescribe(key) {
   const field = describeConfigField(key)
-  const body = [`配置说明 · ${key}`, `作用：${field.description}`, `类型：${typeText(field)}`, `默认值：${formatValue(field.default)}`]
+  const body = [`配置说明 · ${field.key}`, `作用：${field.description}`, `类型：${typeText(field)}`, `默认值：${formatValue(field.default)}`]
   if (field.type === "boolean") {
     body.push("可选值：true / false / on / off / 1 / 0")
   } else if (field.type === "integer") {
@@ -601,7 +601,7 @@ export function createCommandHandler({
         if (scopeParsed.positional.length < 2) {
           throw new CommandError("用法：/config set [--project ... | --session ...] <key> <value>")
         }
-        const key = scopeParsed.positional[0].value
+        const key = resolveConfigKey(scopeParsed.positional[0].value)
         const rawValue = scopeParsed.positional
           .slice(1)
           .map((token) => token.value)
@@ -633,8 +633,7 @@ export function createCommandHandler({
         if (scopeParsed.positional.length !== 1) {
           throw new CommandError("用法：/config reset [--project ... | --session ...] <key>")
         }
-        const key = scopeParsed.positional[0].value
-        if (!Object.prototype.hasOwnProperty.call(CONFIG_FIELDS, key)) throw new ConfigError(`未知配置项：${key}`)
+        const key = resolveConfigKey(scopeParsed.positional[0].value)
         const config = await readConfigFn(configPath)
         currentDeviceName = config.deviceName
         const result = resetConfigValue(config, {

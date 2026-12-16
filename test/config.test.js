@@ -14,6 +14,8 @@ import {
   readConfig,
   resetConfigValue,
   setConfigValue,
+  describeConfigField,
+  resolveConfigKey,
   writeConfig,
 } from "../src/config.js"
 import { projectHash } from "../src/paths.js"
@@ -191,6 +193,25 @@ test("readConfig falls back to legacy config path", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test("config keys are case-insensitive and canonicalized to camelCase", () => {
+  assert.equal(resolveConfigKey("AUTOAPPROVE"), "autoApprove")
+  assert.equal(resolveConfigKey("notify.autoapproved"), "notify.autoApproved")
+  assert.equal(resolveConfigKey("  INBOUND.ALLOWEDOPENIDS "), "inbound.allowedOpenIds")
+  assert.throws(() => resolveConfigKey("notify.unknown"), /未知配置项/)
+  assert.equal(describeConfigField("DEVICENAME").key, "deviceName")
+  assert.equal(parseConfigValue("AUTOAPPROVE", "TRUE"), true)
+
+  const config = createDefaultConfig()
+  setConfigValue(config, { scope: "global", key: "NOTIFY.COMPLETION", value: false })
+  assert.equal(config.notify.completion, false)
+  assert.equal(Object.prototype.hasOwnProperty.call(config.notify, "completion"), true)
+  const info = getConfigValueInfo(config, "NOTIFY.COMPLETION")
+  assert.equal(info.key, "notify.completion")
+  assert.equal(info.value, false)
+  resetConfigValue(config, { scope: "global", key: "notify.completion" })
+  assert.equal(config.notify.completion, true)
 })
 
 test("all user-facing config keys have metadata", () => {

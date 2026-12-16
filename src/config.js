@@ -369,6 +369,16 @@ function baseConfigPart(config) {
   }
 }
 
+export function resolveConfigKey(key) {
+  const raw = typeof key === "string" ? key.trim() : String(key ?? "")
+  if (Object.prototype.hasOwnProperty.call(CONFIG_FIELDS, raw)) return raw
+  const lower = raw.toLowerCase()
+  for (const canonical of Object.keys(CONFIG_FIELDS)) {
+    if (canonical.toLowerCase() === lower) return canonical
+  }
+  throw new ConfigError(`未知配置项：${key}`)
+}
+
 export function getProjectOverrides(config, projectHashValue) {
   return projectHashValue ? config.projects?.[projectHashValue]?.overrides : undefined
 }
@@ -387,20 +397,18 @@ export function getEffectiveConfig(config, { projectHash: projectHashValue, sess
 }
 
 export function getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID } = {}) {
-  if (!Object.prototype.hasOwnProperty.call(CONFIG_FIELDS, key)) {
-    throw new ConfigError(`未知配置项：${key}`)
-  }
-  const field = CONFIG_FIELDS[key]
-  const globalValue = getPath(baseConfigPart(config), key)
+  const canonicalKey = resolveConfigKey(key)
+  const field = CONFIG_FIELDS[canonicalKey]
+  const globalValue = getPath(baseConfigPart(config), canonicalKey)
   const chain = [{ scope: "global", value: globalValue, overridden: true }]
   let value = globalValue
   let source = "global"
 
   if (projectHashValue) {
     const projectOverrides = getProjectOverrides(config, projectHashValue)
-    const projectHas = hasPath(projectOverrides, key)
+    const projectHas = hasPath(projectOverrides, canonicalKey)
     if (projectHas) {
-      value = getPath(projectOverrides, key)
+      value = getPath(projectOverrides, canonicalKey)
       source = "project"
     }
     chain.push({ scope: "project", value, overridden: projectHas })
@@ -408,15 +416,15 @@ export function getConfigValueInfo(config, key, { projectHash: projectHashValue,
 
   if (sessionID) {
     const sessionOverrides = getSessionOverrides(config, sessionID)
-    const sessionHas = hasPath(sessionOverrides, key)
+    const sessionHas = hasPath(sessionOverrides, canonicalKey)
     if (sessionHas) {
-      value = getPath(sessionOverrides, key)
+      value = getPath(sessionOverrides, canonicalKey)
       source = "session"
     }
     chain.push({ scope: "session", value, overridden: sessionHas })
   }
 
-  return { key, value, source, chain, field }
+  return { key: canonicalKey, value, source, chain, field }
 }
 
 export function getAllConfigValueInfos(config, { projectHash: projectHashValue, sessionID } = {}) {
@@ -481,11 +489,11 @@ function parseStringArray(raw) {
 }
 
 export function parseConfigValue(key, raw) {
-  const field = CONFIG_FIELDS[key]
-  if (!field) throw new ConfigError(`未知配置项：${key}`)
+  const canonicalKey = resolveConfigKey(key)
+  const field = CONFIG_FIELDS[canonicalKey]
   if (typeof raw !== "string") throw new ConfigError("配置值必须是字符串")
   if (field.type === "boolean") return parseBoolean(raw)
-  if (field.type === "string") return parseString(key, raw)
+  if (field.type === "string") return parseString(canonicalKey, raw)
   if (field.type === "string[]") return parseStringArray(raw)
   if (field.type === "integer") {
     if (!/^-?\d+$/.test(raw.trim())) throw new ConfigError(`无效的整数：${raw}`)
@@ -535,14 +543,14 @@ function cleanerEmptyEntry(config, scope, id) {
 }
 
 export function setConfigValue(config, { scope = "global", key, value, projectHash: projectHashValue, session }) {
-  if (!Object.prototype.hasOwnProperty.call(CONFIG_FIELDS, key)) throw new ConfigError(`未知配置项：${key}`)
+  const canonicalKey = resolveConfigKey(key)
   if (!ALL_SCOPES.includes(scope)) throw new ConfigError(`未知配置作用域：${scope}`)
   const sessionID = session?.id
-  const before = getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID }).value
+  const before = getConfigValueInfo(config, canonicalKey, { projectHash: projectHashValue, sessionID }).value
 
   if (scope === "global") {
     if (JSON.stringify(before) === JSON.stringify(value)) return { value: before, oldValue: before, changed: false }
-    setPath(config, key, value)
+    setPath(config, canonicalKey, value)
     return { value, oldValue: before, changed: true }
   }
 
@@ -550,28 +558,28 @@ export function setConfigValue(config, { scope = "global", key, value, projectHa
     if (!projectHashValue) throw new ConfigError("项目级配置需要指定项目")
     if (JSON.stringify(before) === JSON.stringify(value)) return { value: before, oldValue: before, changed: false }
     const entry = ensureProjectEntry(config, projectHashValue)
-    setPath(entry.overrides, key, value)
-    const after = getConfigValueInfo(config, key, { projectHash: projectHashValue }).value
+    setPath(entry.overrides, canonicalKey, value)
+    const after = getConfigValueInfo(config, canonicalKey, { projectHash: projectHashValue }).value
     return { value: after, oldValue: before, changed: true }
   }
 
   if (!sessionID) throw new ConfigError("会话级配置需要指定会话")
   if (JSON.stringify(before) === JSON.stringify(value)) return { value: before, oldValue: before, changed: false }
   const entry = ensureSessionEntry(config, session)
-  setPath(entry.overrides, key, value)
-  const after = getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID }).value
+  setPath(entry.overrides, canonicalKey, value)
+  const after = getConfigValueInfo(config, canonicalKey, { projectHash: projectHashValue, sessionID }).value
   return { value: after, oldValue: before, changed: true }
 }
 
 export function resetConfigValue(config, { scope = "global", key, projectHash: projectHashValue, sessionID }) {
-  if (!Object.prototype.hasOwnProperty.call(CONFIG_FIELDS, key)) throw new ConfigError(`未知配置项：${key}`)
+  const canonicalKey = resolveConfigKey(key)
   if (!ALL_SCOPES.includes(scope)) throw new ConfigError(`未知配置作用域：${scope}`)
 
   if (scope === "global") {
-    const oldValue = getConfigValueInfo(config, key).value
-    const defaultValue = getPath(createDefaultConfig(), key)
+    const oldValue = getConfigValueInfo(config, canonicalKey).value
+    const defaultValue = getPath(createDefaultConfig(), canonicalKey)
     if (JSON.stringify(oldValue) === JSON.stringify(defaultValue)) return { value: oldValue, oldValue, changed: false }
-    setPath(config, key, defaultValue)
+    setPath(config, canonicalKey, defaultValue)
     return { value: defaultValue, oldValue, changed: true }
   }
 
@@ -579,30 +587,29 @@ export function resetConfigValue(config, { scope = "global", key, projectHash: p
     if (!projectHashValue) throw new ConfigError("项目级配置需要指定项目")
     const entry = config.projects[projectHashValue]
     if (!entry) {
-      const current = getConfigValueInfo(config, key, { projectHash: projectHashValue }).value
+      const current = getConfigValueInfo(config, canonicalKey, { projectHash: projectHashValue }).value
       return { value: current, oldValue: current, changed: false }
     }
-    const oldValue = getConfigValueInfo(config, key, { projectHash: projectHashValue }).value
-    const removed = deletePath(entry.overrides, key)
+    const oldValue = getConfigValueInfo(config, canonicalKey, { projectHash: projectHashValue }).value
+    const removed = deletePath(entry.overrides, canonicalKey)
     cleanerEmptyEntry(config, "project", projectHashValue)
-    const newValue = getConfigValueInfo(config, key, { projectHash: projectHashValue }).value
+    const newValue = getConfigValueInfo(config, canonicalKey, { projectHash: projectHashValue }).value
     return { value: newValue, oldValue, changed: removed || JSON.stringify(oldValue) !== JSON.stringify(newValue) }
   }
 
   if (!sessionID) throw new ConfigError("会话级配置需要指定会话")
   const entry = config.sessions[sessionID]
-  const oldValue = getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID }).value
+  const oldValue = getConfigValueInfo(config, canonicalKey, { projectHash: projectHashValue, sessionID }).value
   if (!entry) return { value: oldValue, oldValue, changed: false }
-  const removed = deletePath(entry.overrides, key)
+  const removed = deletePath(entry.overrides, canonicalKey)
   cleanerEmptyEntry(config, "session", sessionID)
-  const newValue = getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID }).value
+  const newValue = getConfigValueInfo(config, canonicalKey, { projectHash: projectHashValue, sessionID }).value
   return { value: newValue, oldValue, changed: removed || JSON.stringify(oldValue) !== JSON.stringify(newValue) }
 }
 
 export function describeConfigField(key) {
-  const field = CONFIG_FIELDS[key]
-  if (!field) throw new ConfigError(`未知配置项：${key}`)
-  return { key, ...field }
+  const canonicalKey = resolveConfigKey(key)
+  return { key: canonicalKey, ...CONFIG_FIELDS[canonicalKey] }
 }
 
 export function formatValue(value) {

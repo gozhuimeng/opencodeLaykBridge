@@ -154,6 +154,37 @@ test("config describe returns metadata and examples", async () => {
   })
 })
 
+test("config commands use canonical keys regardless of input case", async () => {
+  await withHandler(async ({ handler, configPath }) => {
+    const get = await handler("/config get NOTIFY.AUTOAPPROVED")
+    assert.match(get, /notify\.autoApproved = false/)
+    assert.match(get, /配置查询/)
+
+    const set = await handler("/config set AUTOAPPROVE TRUE")
+    assert.match(set, /^\[opencode\] 配置已更新\n作用域：全局\nautoApprove: false → true/)
+    const after = await readConfig(configPath)
+    assert.equal(after.autoApprove, true)
+    assert.equal(Object.prototype.hasOwnProperty.call(after, "autoApprove"), true)
+    assert.equal(Object.prototype.hasOwnProperty.call(after, "AUTOAPPROVE"), false)
+
+    const chained = await handler("/config get --project OpenCodeLarkBridge Notify.AutoApproved")
+    assert.match(chained, /notify\.autoApproved = false/)
+    assert.match(chained, /作用域：项目 OpenCodeLarkBridge/)
+
+    const described = await handler("/config describe DEVICENAME")
+    assert.match(described, /^\[opencode\] 配置说明 · deviceName/)
+    assert.match(described, /类型：字符串/)
+
+    const help = await handler("/config help NOTIFY")
+    assert.match(help, /^\[opencode\] 配置项帮助 · NOTIFY/)
+    assert.match(help, /notify\.autoApproved：/)
+
+    const reset = await handler("/config reset AUTOAPPROVE")
+    assert.match(reset, /^\[opencode\] 配置已重置/)
+    assert.match(reset, /autoApprove: true → false/)
+  })
+})
+
 test("config help supports hierarchical discovery", async () => {
   await withHandler(async ({ handler }) => {
     const root = await handler("/config help")
