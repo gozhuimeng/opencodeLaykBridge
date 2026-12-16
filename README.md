@@ -106,12 +106,27 @@ OpenCode 只有在权限规则评估为 `ask` 时才会发出 `permission.asked`
 - 凭据放在仓库外的 `~/.config/opencode/secrets/`，目录权限 `700`、文件权限 `600`。
 - `.gitignore` 已排除常见环境文件和密钥文件。
 
+## 多设备方案
+
+采用**方案 A：每台 OpenCode 设备独立飞书自建应用**（各自独立的 `app_id`、`app_secret`、`chat_id` 和长连接）。
+
+原因：
+
+- 同一飞书应用多个长连接客户端是集群模式，事件只会随机投递给其中一个，不支持广播，无法通过“拒收再重发”定向路由；
+- 每台设备独立应用后，事件天然按设备隔离，哪台设备掉线也不影响其他设备；
+- 长连接由设备主动出站建立，不需要公网 IP、域名或 HTTPS 证书。
+
+当前阶段只做出站通知和权限自动审批，不需要长连接；多设备共享应用做纯出站通知也可行，后续再在通知里增加 `deviceName` 等标识来区分设备。
+
 ## 路线图
 
 - [x] 飞书应用机器人出站通知
 - [x] ntfy 备用通道
 - [x] `autoApprove` 权限自动批准（`once`）
+- [x] 确定多设备方案：每台设备独立飞书应用（方案 A）
+- [ ] 配置支持设备标识（如 `deviceName`）
 - [ ] WebSocket 长连接接收飞书消息/卡片回调，实现反向指令和远程审批卡片
+- [ ] 发布 npm 包，便于多设备安装
 
 长连接参考：[使用长连接接收事件](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/request-url-configuration-case?lang=zh-CN)、[回调概述](https://open.feishu.cn/document/event-subscription-guide/callback-subscription/callback-overview?lang=zh-CN)。
 
