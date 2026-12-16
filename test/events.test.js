@@ -184,6 +184,43 @@ test("child sessions and mismatched locations are ignored", async () => {
   })
 })
 
+test("sessions with a legacy projectID are still handled by matching directory", async () => {
+  await withConfig(undefined, async (configPath) => {
+    const legacySession = { ...session, projectID: "legacy_project_id" }
+    const { ctx } = createContext({
+      session: { get: async ({ sessionID }) => (sessionID === legacySession.id ? legacySession : undefined) },
+    })
+    const sent = []
+    const larkClient = { sendText: async (text) => sent.push(text) }
+    await handleOpenCodeEvent({
+      event: { type: "session.execution.succeeded", data: { sessionID: legacySession.id } },
+      ctx,
+      larkClient,
+      configPath,
+      directory: "/work/project-one",
+      projectID: "p1",
+    })
+    assert.equal(sent.length, 1)
+    assert.match(sent[0], /^\[opencode@laptop\] 任务完成/)
+
+    const { ctx: permissionCtx, replies } = createContext({
+      session: { get: async ({ sessionID }) => (sessionID === legacySession.id ? legacySession : undefined) },
+    })
+    await handleOpenCodeEvent({
+      event: {
+        type: "permission.asked",
+        data: { id: "per_legacy", sessionID: legacySession.id, action: "edit", resources: ["/a"] },
+      },
+      ctx: permissionCtx,
+      larkClient,
+      configPath,
+      directory: "/work/project-one",
+      projectID: "p1",
+    })
+    assert.deepEqual(replies, [{ sessionID: "ses_test", requestID: "per_legacy", decision: "once" }])
+  })
+})
+
 test("notification failures do not throw", async () => {
   await withConfig(undefined, async (configPath) => {
     const { ctx } = createContext()

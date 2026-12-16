@@ -31,8 +31,10 @@ export async function handleOpenCodeEvent({
     if (!sessionID) return undefined
     const session = await ctx.session.get({ sessionID }).catch(() => undefined)
     if (!session) return undefined
-    const sameProject = projectID && session.projectID ? session.projectID === projectID : sessionDirectory(session, directory) === directory
-    return sameProject ? session : undefined
+    const sessionDir = session?.location?.directory || session?.directory || ""
+    const sameProject = Boolean(projectID && session.projectID && session.projectID === projectID)
+    const sameLocation = Boolean(directory && sessionDir && sessionDir === directory)
+    return sameProject || sameLocation ? session : undefined
   }
 
   const sendNotification = async (notification, effective) => {
