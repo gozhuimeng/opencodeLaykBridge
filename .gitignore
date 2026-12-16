@@ -16,3 +16,6 @@ secrets/
 .DS_Store
 .idea/
 .vscode/
+
+# Local-only detailed requirements and development plans
+docs/local/
