@@ -1,82 +1,120 @@
 # OpenCodeLarkBridge
 
-OpenCode 服务端插件通知与远程交互工具（飞书的英文品牌名称为 Lark）。
+OpenCode 服务端插件：将 OpenCode 的任务通知和权限请求推送到飞书（Lark）应用机器人，并可选地对权限请求自动审批。
 
-## 目标
+## 功能
 
-1. 将 OpenCode 的任务/权限通知发送到飞书（替代或补充当前局域网 ntfy）。
-2. 为后续自动化预留能力：
-   - 保留 `ask` 语义，通过服务端插件对 `permission.asked` 自动回复 `permission.reply({ decision: "once" })`；
-   - 显式 `deny` 永远保持默认（不会产生 `permission.asked`，插件不干涉）；
-   - 后续可通过飞书应用机器人长连接接收消息/卡片回调，实现远程控制 OpenCode。
+- 飞书应用机器人通知：
+  - `permission.asked`
+  - `session.execution.succeeded`
+  - `session.execution.failed`
+- `autoApprove` 开关：对 `permission.asked` 自动回复 `decision: "once"`。
+  - 只有规则计算为 `ask` 时才会出现 `permission.asked`；
+  - 显式 `deny` 在更早阶段被拒绝，不会被自动批准；
+  - 使用 `once`，不会把权限模式持久化保存。
+- 可选 ntfy 通道。
+- 按 location/project 过滤事件，避免同一通知在多个插件实例中重复处理。
 
-## 当前环境事实
+## 配置
 
-### OpenCode
+### 1. 凭据文件（不要放进仓库）
 
-- 版本：2.5.1
-- 服务模式：`opencode serve --service`，后台服务长期运行，会话执行不依赖网页客户端存活。
-- 全局配置：`~/.config/opencode/opencode.json`
-  - 当前使用 V1 风格 `permission` 字段：`edit["*"]="ask"`、`bash["**"]="ask"`。
-  - 因此 write/edit/shell 会等待权限确认；没有客户端在线时会挂起。
-  - 服务端目前没有 `autoaccept` 之类的全局开关；`cli.json` 中 `session.permissions: "autoaccept"` 仅作用于终端客户端。
-- 现有插件：`~/.config/opencode/plugins/ntfy-completion/index.js`（101 行）
-  - 监听 `permission.asked`，按 `ntfy-completion.json` 的 `permission` 开关发 ntfy 通知；
-  - 监听 `session.execution.succeeded` / `session.execution.failed` 发完成/失败通知；
-  - 目前只发通知，没有调用 `ctx.permission.reply`。
-- 现有通知配置：`~/.config/opencode/ntfy-completion.json`
-  - `permission: false`、`completion: true`、`failure: true`
-  - ntfy 地址：`http://127.0.0.1:9080`，仅局域网可用。
-- 相关 OpenCode API 事实：
-  - `permission.asked` 事件 data 包含 `id`（权限请求 ID）、`sessionID`、`action`、`resources`、`save` 等；
-  - 插件上下文提供 `ctx.permission.reply({ sessionID, requestID, decision })`；
-  - `decision` 可选 `once`、`always`、`reject`；自动审批应使用 `once`，避免把规则持久化保存；
-  - 只有规则评估为 `ask` 时才会产生 `permission.asked` 事件，`deny` 在更早阶段被拒绝；
-  - 工具表单（问题/表单）使用独立的 `form.created` 等事件，不属于 `permission.asked`。
+创建 `~/.config/opencode/secrets/lark-opencode.json`，权限建议 `600`：
 
-### 飞书
+```json
+{
+  "app_id": "cli_xxx",
+  "app_secret": "xxx",
+  "chat_id": "oc_xxx"
+}
+```
 
-- 已创建的应用：`opencode`，位于个人免费租户（飞书术语中的 tenant / 企业自建应用）。
-- App ID：`cli_aba81e0059789cbd`
-- 状态：待配置机器人能力、权限并发布。
-- 计划使用**应用机器人**（不是群自定义 Webhook 机器人）：
-  - 出站：`tenant_access_token` + `POST /open-apis/im/v1/messages?receive_id_type=chat_id`
-  - 所需权限（最小集）：
-    - `im:message:send_as_bot`（或 `im:message`）用于发送消息；
-    - `im:chat:readonly`（或 `im:chat`）用于列出机器人所在群获取 `chat_id`。
-  - 需要：开启机器人能力 → 申请权限 → 创建版本并发布 → 将机器人添加到目标群。
-- 后续可扩展：应用机器人支持事件订阅 `im.message.receive_v1` 和卡片回调 `card.action.trigger`，可用 WebSocket 长连接接收（无需公网 IP）。可通过 OpenCode 插件 API 触发会话/中断/权限回复等操作。
-- 可选方案对比已评估：
-  - 自定义群机器人 Webhook：最简单，但仅支持单向推送，且添加自定义机器人只能在飞书桌面端操作。
-  - WxPusher：免费、接入简单，但微信渠道配额（ClawBot 每激活 24h 约 10 条）和产品复杂度较高。
-  - Server酱 / PushPlus：落个人微信，但免费额度有限/需实名/付费。
-  - 飞书应用机器人：免费、稳定、权限与扩展能力更强，选为方案。
+如果使用国际版 Lark，可在插件配置里把 `lark.apiBaseUrl` 改为 `https://open.larksuite.com`。
 
-## 密钥管理
+### 2. 插件配置
 
-- 密钥文件：`~/.config/opencode/secrets/feishu-opencode.json`（目录 700，文件 600）
-- 字段：`app_id`、`app_secret`、`chat_id`。
-- 该文件在仓库外，不提交、不在对话/日志中输出 `app_secret`。
-- 模板已创建，`app_secret` 和 `chat_id` 需由用户本人在本机填写。
-- 插件运行时读取该文件；代码中不硬编码 secret。
+创建 `~/.config/opencode/lark-bridge.json`（示例见 `lark-bridge.example.json`）：
 
-## 待办
+```json
+{
+  "autoApprove": false,
+  "permission": false,
+  "completion": true,
+  "failure": true,
+  "lark": {
+    "enabled": true,
+    "apiBaseUrl": "https://open.feishu.cn",
+    "credentialsFile": "~/.config/opencode/secrets/lark-opencode.json"
+  },
+  "ntfy": {
+    "enabled": false,
+    "server": "http://127.0.0.1:9080",
+    "topic": "zephyr"
+  }
+}
+```
 
-- [ ] 在飞书开发者后台开启机器人能力
-- [ ] 申请 `im:message:send_as_bot`、`im:chat:readonly` 权限
-- [ ] 创建并发布应用版本，状态从「待上线」变为已发布
-- [ ] 在飞书群中添加 `opencode` 机器人
-- [ ] 填入本地密钥文件（`app_secret`、`chat_id`）
-- [ ] 改造 `ntfy-completion` 插件：支持飞书应用机器人通道，缓存 token，保留 ntfy 兜底
-- [ ] 按需增加默认关闭的 `autoApprove` 开关（仅对 `permission.asked` 回复 `once`）
-- [ ] 后续可选：长连接接收飞书消息/卡片回调，实现远程指令与控制
+| 字段 | 说明 |
+| --- | --- |
+| `autoApprove` | `true` 时自动批准所有 `permission.asked`（`once`）；`deny` 规则仍保持生效。默认 `false` |
+| `permission` | 是否发送每次权限请求的通知；开启自动审批后若仍为 `true`，每次权限事件都会发消息，可能较吵 |
+| `completion` | 任务成功完成通知 |
+| `failure` | 任务失败通知 |
+| `lark.enabled` | 是否启用飞书通道 |
+| `lark.credentialsFile` | 凭据文件路径，支持 `~`；相对于 OpenCode 配置目录也可 |
+| `ntfy.enabled` | 是否启用 ntfy 通道 |
 
-## 迁移说明
+### 3. 加载插件
 
-本会话已从 `~/Projects/Chat` 迁移到本目录，原目录名 `OpenCodeFeishuBridge` 已更正为 `OpenCodeLarkBridge`。OpenCode 支持通过会话 `move` 接口迁移工作目录（`POST /api/session/{sessionID}/move`，body `{ "directory": "/abs/path" }`），Code Mode 中也可用 `tools.opencode.session.move({ directory })` 移动当前会话；历史上下文保留，后续工具执行和项目配置以新目录为准。
+在 `~/.config/opencode/opencode.json` 的 `plugins` 中加入本目录绝对路径：
 
-## 开源与 Git
+```json
+{
+  "plugins": [
+    "/path/to/OpenCodeLarkBridge"
+  ]
+}
+```
 
-- 仓库：本目录 `OpenCodeLarkBridge`，计划后续开源。
-- 任何 App Secret、Token、私钥等凭据均不得提交到 Git；本地密钥文件位于仓库外的 `~/.config/opencode/secrets/`。
-- `.gitignore` 已排除常见密钥文件和环境文件。
+本地插件目录没有 `package.json` 时会自动加载根目录的 `index.js`。
+
+## 飞书应用准备
+
+1. 在 [飞书开放平台](https://open.feishu.cn/app) 创建**企业自建应用**（个人免费租户即可，无需付费或企业认证）。
+2. **添加应用能力**：启用「机器人」。
+3. **权限管理**：申请至少：
+   - `im:message:send_as_bot`（以应用身份发消息）
+   - `im:chat:readonly`（获取机器人所在群列表，用于取得 `chat_id`）
+4. 创建版本并**发布**应用。
+5. 在飞书群（可以只有自己）设置 → 群机器人 → 添加应用机器人。
+6. 获取 `chat_id`：
+   - 飞书客户端 7.60+：群设置页面直接查看群 ID；
+   - 或调用 `GET /open-apis/im/v1/chats` 获取机器人所在群列表。
+7. 使用 `POST /open-apis/im/v1/messages?receive_id_type=chat_id` 发送消息（插件内部通过 `tenant_access_token` 自动完成）。
+
+## 权限自动审批说明
+
+OpenCode 只有在权限规则评估为 `ask` 时才会发出 `permission.asked` 事件；`deny` 会直接拒绝，不会被事件或插件绕过。因此：
+
+- `autoApprove: true` 等价于把所有尚未被 `deny` 拦截的 `ask` 自动回复为 `once`；
+- 不会保存持久化的 allow 规则；
+- 交互表单（`form.created`）不属于权限事件，不会被自动回答。
+
+## 安全
+
+- 仓库内只放代码和示例配置，**不要提交 App Secret、token、chat_id 或其他凭据**。
+- 凭据放在仓库外的 `~/.config/opencode/secrets/`，目录权限 `700`、文件权限 `600`。
+- `.gitignore` 已排除常见环境文件和密钥文件。
+
+## 路线图
+
+- [x] 飞书应用机器人出站通知
+- [x] ntfy 备用通道
+- [x] `autoApprove` 权限自动批准（`once`）
+- [ ] WebSocket 长连接接收飞书消息/卡片回调，实现反向指令和远程审批卡片
+
+长连接参考：[使用长连接接收事件](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/request-url-configuration-case?lang=zh-CN)、[回调概述](https://open.feishu.cn/document/event-subscription-guide/callback-subscription/callback-overview?lang=zh-CN)。
+
+## 许可证
+
+待定（计划开源）。

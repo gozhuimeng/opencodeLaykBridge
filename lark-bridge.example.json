@@ -1,0 +1,16 @@
+{
+  "autoApprove": false,
+  "permission": false,
+  "completion": true,
+  "failure": true,
+  "lark": {
+    "enabled": true,
+    "apiBaseUrl": "https://open.feishu.cn",
+    "credentialsFile": "~/.config/opencode/secrets/lark-opencode.json"
+  },
+  "ntfy": {
+    "enabled": false,
+    "server": "http://127.0.0.1:9080",
+    "topic": "zephyr"
+  }
+}
