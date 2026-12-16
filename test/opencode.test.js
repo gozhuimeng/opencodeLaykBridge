@@ -76,13 +76,14 @@ test("normalizeServiceUrl maps wildcard bind to loopback", () => {
   assert.equal(normalizeServiceUrl("http://127.0.0.1:4900"), "http://127.0.0.1:4900")
 })
 
-test("resolver resolves project by name, id prefix, full path, and rejects ambiguity", async () => {
+test("resolver resolves project by name and full path, and rejects duplicate basenames", async () => {
   const { client, cleanup } = await createClient()
   try {
     const resolver = createOpenCodeResolver(client)
-    assert.equal((await resolver.resolveProject("OpenCodeLarkBridge")).id, projectsPayload[0].id)
-    assert.equal((await resolver.resolveProject("de5dfa")).id, projectsPayload[0].id)
-    assert.equal((await resolver.resolveProject("/work/OtherProject")).id, projectsPayload[1].id)
+    const byName = await resolver.resolveProject("OpenCodeLarkBridge")
+    assert.equal(byName.directory, "/work/OpenCodeLarkBridge")
+    const byPath = await resolver.resolveProject("/work/OtherProject")
+    assert.equal(byPath.directory, "/work/OtherProject")
     await assert.rejects(() => resolver.resolveProject("Web"), /匹配到多个项目/)
     await assert.rejects(() => resolver.resolveProject("nope"), /未知项目：nope/)
   } finally {
@@ -97,6 +98,7 @@ test("resolver resolves sessions by full id, short suffix, and reports ambiguity
     const full = await resolver.resolveSession("ses_d80f89b70ffe2YigIchzJRWG1J")
     assert.equal(full.title, "修复飞书通知")
     assert.equal(full.project.name, "OpenCodeLarkBridge")
+    assert.equal(full.projectDirectory, "/work/OpenCodeLarkBridge")
 
     const short = await resolver.resolveSession("d80f89b7")
     assert.equal(short.id, "ses_d80f89b70ffe2YigIchzJRWG1J")

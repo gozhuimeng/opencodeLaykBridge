@@ -5,23 +5,31 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createCommandHandler, CommandError } from "../src/commands.js"
 import { createDefaultConfig, readConfig, writeConfig } from "../src/config.js"
+import { projectHash } from "../src/paths.js"
 
-const projects = [
-  { id: "de5dfa27dbe02bca94364c9645497e331cf9cc17", name: "OpenCodeLarkBridge", directory: "/work/OpenCodeLarkBridge" },
-  { id: "aaaa1111bbbb2222cccc3333dddd4444eeee5555", name: "OtherProject", directory: "/work/OtherProject" },
-]
+const projectDir = "/work/OpenCodeLarkBridge"
+const otherProjectDir = "/work/OtherProject"
+const p1Hash = projectHash(projectDir)
+const p2Hash = projectHash(otherProjectDir)
+const p1 = { hash: p1Hash, name: "OpenCodeLarkBridge", directory: projectDir }
+const p2 = { hash: p2Hash, name: "OtherProject", directory: otherProjectDir }
+const projects = [p1, p2]
 const sessions = [
   {
     id: "ses_d80f89b70ffe2YigIchzJRWG1J",
-    projectID: "de5dfa27dbe02bca94364c9645497e331cf9cc17",
     title: "修复飞书通知",
-    project: projects[0],
+    directory: projectDir,
+    projectDirectory: projectDir,
+    project: p1,
+    projectHash: p1Hash,
   },
   {
     id: "ses_d80f00000000000000000000000000",
-    projectID: "de5dfa27dbe02bca94364c9645497e331cf9cc17",
     title: "另一个会话",
-    project: projects[0],
+    directory: projectDir,
+    projectDirectory: projectDir,
+    project: p1,
+    projectHash: p1Hash,
   },
 ]
 
@@ -30,9 +38,9 @@ function createResolver() {
     const matches = projects.filter(
       (project) =>
         project.name === ref ||
-        project.id === ref ||
         project.directory === ref ||
-        (ref.length >= 4 && project.id.startsWith(ref)),
+        project.hash === ref.toLowerCase() ||
+        (ref.startsWith("#") && project.hash.startsWith(ref.slice(1).toLowerCase())),
     )
     if (matches.length === 0) throw new CommandError(`未知项目：${ref}`)
     if (matches.length > 1) throw new CommandError(`项目引用 "${ref}" 匹配到多个项目`)
@@ -52,7 +60,7 @@ function createResolver() {
 async function withHandler(fn, mutateConfig, extraOptions = {}) {
   const dir = await mkdtemp(join(tmpdir(), "lark-bridge-commands-"))
   try {
-    const configPath = join(dir, "lark-bridge.json")
+    const configPath = join(dir, "config.json")
     const config = createDefaultConfig()
     config.notify.completion = true
     mutateConfig?.(config)
@@ -118,7 +126,8 @@ test("project and session overrides work and chain is displayed", async () => {
     assert.match(info, /继承链：全局 true → 项目 true → 会话 false/)
 
     const config = await readConfig(configPath)
-    assert.equal(config.projects["de5dfa27dbe02bca94364c9645497e331cf9cc17"].overrides.autoApprove, true)
+    assert.equal(config.projects[p1Hash].overrides.autoApprove, true)
+    assert.equal(config.sessions["ses_d80f89b70ffe2YigIchzJRWG1J"].projectHash, p1Hash)
     assert.equal(config.sessions["ses_d80f89b70ffe2YigIchzJRWG1J"].overrides.notify.completion, false)
 
     const reset = await handler("/config reset --session ses_d80f89b7 notify.completion")
@@ -127,7 +136,7 @@ test("project and session overrides work and chain is displayed", async () => {
     const afterReset = await readConfig(configPath)
     assert.equal(afterReset.sessions["ses_d80f89b70ffe2YigIchzJRWG1J"], undefined)
 
-    const projectReset = await handler("/config reset --project de5dfa autoApprove")
+    const projectReset = await handler(`/config reset --project #${p1Hash.slice(0, 8)} autoApprove`)
     assert.match(projectReset, /配置已重置/)
     assert.match(projectReset, /autoApprove: true → false/)
   })
@@ -188,7 +197,7 @@ test("session commands list, select, prompt, stop, and show status", async () =>
   await withHandler(
     async ({ handler }) => {
       const sessionsList = [
-        { id: "ses_d80f89b70ffe2YigIchzJRWG1J", title: "修复飞书通知", projectName: "OpenCodeLarkBridge", status: "running" },
+        { id: "ses_d80f89b70ffe2YigIchzJRWG1J", title: "修复飞书通知", projectName: "OpenCodeLarkBridge", projectDirectory: projectDir, status: "running" },
         { id: "ses_d80f00000000000000000000000000", title: "另一个会话", projectName: "OpenCodeLarkBridge", status: "idle" },
       ]
       const list = await handler("/sessions 5")
@@ -223,7 +232,7 @@ test("session commands list, select, prompt, stop, and show status", async () =>
     undefined,
     {
       listSessions: async () => [
-        { id: "ses_d80f89b70ffe2YigIchzJRWG1J", title: "修复飞书通知", projectName: "OpenCodeLarkBridge", status: "running" },
+        { id: "ses_d80f89b70ffe2YigIchzJRWG1J", title: "修复飞书通知", projectName: "OpenCodeLarkBridge", projectDirectory: projectDir, status: "running" },
         { id: "ses_d80f00000000000000000000000000", title: "另一个会话", projectName: "OpenCodeLarkBridge", status: "idle" },
       ],
       promptSession: async (sessionID, text, extra) => {

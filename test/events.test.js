@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createDefaultConfig, writeConfig } from "../src/config.js"
+import { projectHash } from "../src/paths.js"
 import { handleOpenCodeEvent } from "../src/events.js"
 
 const session = {
@@ -97,8 +98,9 @@ test("permission.asked respects session override and project/global fallback", a
     (config) => {
       config.autoApprove = false
       config.notify.permission = true
-      config.projects.p1 = { name: "project-one", directory: "/work/project-one", overrides: { autoApprove: true } }
-      config.sessions.ses_test = { projectID: "p1", title: "测试会话", overrides: { autoApprove: false } }
+      const hash = projectHash("/work/project-one")
+      config.projects[hash] = { overrides: { autoApprove: true } }
+      config.sessions.ses_test = { projectHash: hash, title: "测试会话", overrides: { autoApprove: false } }
     },
     async (configPath) => {
       const { ctx, replies } = createContext()

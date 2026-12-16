@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -16,16 +16,29 @@ import {
   setConfigValue,
   writeConfig,
 } from "../src/config.js"
+import { projectHash } from "../src/paths.js"
 
-test("normalizeConfig migrates legacy flat fields and fills defaults", () => {
+const p1 = "/tmp/lark-bridge-project-one"
+const p2 = "/tmp/lark-bridge-project-two"
+const p1Hash = projectHash(p1)
+const p2Hash = projectHash(p2)
+
+test("normalizeConfig migrates legacy fields and legacy project directories", () => {
   const config = normalizeConfig({
     autoApprove: true,
     permission: false,
     completion: false,
     failure: true,
     lark: { enabled: true, apiBaseUrl: "https://open.feishu.cn/" },
+    projects: {
+      oldprojectid: {
+        name: "P1",
+        directory: p1,
+        overrides: { autoApprove: false },
+      },
+    },
   })
-  assert.equal(config.configVersion, 1)
+  assert.equal(config.configVersion, 2)
   assert.equal(config.autoApprove, true)
   assert.deepEqual(config.notify, { permission: false, autoApproved: false, completion: false, failure: true })
   assert.equal(config.lark.apiBaseUrl, "https://open.feishu.cn")
@@ -35,30 +48,28 @@ test("normalizeConfig migrates legacy flat fields and fills defaults", () => {
     allowedChatIds: [],
     allowConfigChanges: true,
   })
+  assert.deepEqual(config.projects, { [p1Hash]: { overrides: { autoApprove: false } } })
 })
 
-test("getEffectiveConfig merges global, project, then session", () => {
+test("getEffectiveConfig merges global, project hash, then session", () => {
   const config = createDefaultConfig()
   config.autoApprove = false
-  config.notify.autoApproved = false
-  config.projects.p1 = {
-    name: "Project One",
-    directory: "/tmp/p1",
+  config.projects[p1Hash] = {
     overrides: { autoApprove: true, notify: { autoApproved: true } },
   }
   config.sessions.s1 = {
-    projectID: "p1",
+    projectHash: p1Hash,
     title: "Session One",
     overrides: { autoApprove: false, notify: { completion: false } },
   }
   const globalConfig = getEffectiveConfig(config)
   assert.equal(globalConfig.autoApprove, false)
   assert.equal(globalConfig.notify.autoApproved, false)
-  const projectConfig = getEffectiveConfig(config, { projectID: "p1" })
+  const projectConfig = getEffectiveConfig(config, { projectHash: p1Hash })
   assert.equal(projectConfig.autoApprove, true)
   assert.equal(projectConfig.notify.autoApproved, true)
   assert.equal(projectConfig.notify.completion, true)
-  const sessionConfig = getEffectiveConfig(config, { projectID: "p1", sessionID: "s1" })
+  const sessionConfig = getEffectiveConfig(config, { projectHash: p1Hash, sessionID: "s1" })
   assert.equal(sessionConfig.autoApprove, false)
   assert.equal(sessionConfig.notify.autoApproved, true)
   assert.equal(sessionConfig.notify.completion, false)
@@ -66,21 +77,21 @@ test("getEffectiveConfig merges global, project, then session", () => {
 
 test("getConfigValueInfo reports effective value, source, and chain", () => {
   const config = createDefaultConfig()
-  config.projects.p1 = { name: "P1", directory: "/p1", overrides: { notify: { autoApproved: true } } }
-  config.sessions.s1 = { projectID: "p1", title: "S1", overrides: { notify: { autoApproved: false } } }
+  config.projects[p1Hash] = { overrides: { notify: { autoApproved: true } } }
+  config.sessions.s1 = { projectHash: p1Hash, title: "S1", overrides: { notify: { autoApproved: false } } }
   const globalInfo = getConfigValueInfo(config, "notify.autoApproved")
   assert.equal(globalInfo.value, false)
   assert.equal(globalInfo.source, "global")
   assert.equal(globalInfo.chain.length, 1)
-  const projectInfo = getConfigValueInfo(config, "notify.autoApproved", { projectID: "p1" })
+  const projectInfo = getConfigValueInfo(config, "notify.autoApproved", { projectHash: p1Hash })
   assert.equal(projectInfo.value, true)
   assert.equal(projectInfo.source, "project")
   assert.equal(projectInfo.chain.length, 2)
-  const sessionInfo = getConfigValueInfo(config, "notify.autoApproved", { projectID: "p1", sessionID: "s1" })
+  const sessionInfo = getConfigValueInfo(config, "notify.autoApproved", { projectHash: p1Hash, sessionID: "s1" })
   assert.equal(sessionInfo.value, false)
   assert.equal(sessionInfo.source, "session")
   assert.equal(sessionInfo.chain.length, 3)
-  const inherited = getConfigValueInfo(config, "notify.completion", { projectID: "p1", sessionID: "s1" })
+  const inherited = getConfigValueInfo(config, "notify.completion", { projectHash: p1Hash, sessionID: "s1" })
   assert.equal(inherited.source, "global")
   assert.equal(inherited.value, true)
 })
@@ -95,7 +106,7 @@ test("parseConfigValue validates each type", () => {
   assert.deepEqual(parseConfigValue("inbound.allowedOpenIds", "[]"), [])
 })
 
-test("setConfigValue and resetConfigValue handle global, project, and session scopes", () => {
+test("setConfigValue and resetConfigValue handle global, project hash, and session scopes", () => {
   const config = createDefaultConfig()
   const globalSet = setConfigValue(config, { scope: "global", key: "autoApprove", value: true })
   assert.equal(globalSet.changed, true)
@@ -103,42 +114,47 @@ test("setConfigValue and resetConfigValue handle global, project, and session sc
   const noChange = setConfigValue(config, { scope: "global", key: "autoApprove", value: true })
   assert.equal(noChange.changed, false)
 
-  const project = { id: "p1", name: "P1", directory: "/p1" }
-  const projectSet = setConfigValue(config, { scope: "project", key: "autoApprove", value: false, project })
+  const projectSet = setConfigValue(config, { scope: "project", key: "autoApprove", value: false, projectHash: p1Hash })
   assert.equal(projectSet.changed, true)
-  assert.equal(config.projects.p1.overrides.autoApprove, false)
-  assert.equal(config.projects.p1.name, "P1")
-  assert.equal(getEffectiveConfig(config, { projectID: "p1" }).autoApprove, false)
+  assert.equal(config.projects[p1Hash].overrides.autoApprove, false)
+  assert.equal(getEffectiveConfig(config, { projectHash: p1Hash }).autoApprove, false)
 
-  const session = { id: "s1", projectID: "p1", title: "S1" }
-  const sessionSet = setConfigValue(config, { scope: "session", key: "notify.completion", value: false, session })
+  const sessionSet = setConfigValue(config, {
+    scope: "session",
+    key: "notify.completion",
+    value: false,
+    projectHash: p1Hash,
+    session: { id: "s1", projectHash: p1Hash, title: "S1" },
+  })
   assert.equal(sessionSet.changed, true)
-  assert.equal(config.sessions.s1.overrides.notify.completion, false)
-  assert.equal(config.sessions.s1.title, "S1")
+  assert.deepEqual(config.sessions.s1, {
+    projectHash: p1Hash,
+    title: "S1",
+    overrides: { notify: { completion: false } },
+  })
 
   const sessionReset = resetConfigValue(config, {
     scope: "session",
     key: "notify.completion",
-    projectID: "p1",
+    projectHash: p1Hash,
     sessionID: "s1",
   })
   assert.equal(sessionReset.changed, true)
   assert.equal(config.sessions.s1, undefined)
-  assert.equal(getEffectiveConfig(config, { projectID: "p1", sessionID: "s1" }).notify.completion, true)
 
-  const projectReset = resetConfigValue(config, { scope: "project", key: "autoApprove", projectID: "p1" })
+  const projectReset = resetConfigValue(config, { scope: "project", key: "autoApprove", projectHash: p1Hash })
   assert.equal(projectReset.changed, true)
-  assert.equal(config.projects.p1, undefined)
+  assert.equal(config.projects[p1Hash], undefined)
 })
 
 test("writeConfig writes ordered JSON and readConfig round-trips", async () => {
   const dir = await mkdtemp(join(tmpdir(), "lark-bridge-config-"))
   try {
-    const path = join(dir, "lark-bridge.json")
+    const path = join(dir, "config.json")
     const config = createDefaultConfig()
     config.deviceName = "laptop"
-    config.projects.p1 = { name: "P1", directory: "/p1", overrides: { autoApprove: true } }
-    config.sessions.s1 = { projectID: "p1", title: "S1", overrides: { autoApprove: false } }
+    config.projects[p1Hash] = { overrides: { autoApprove: true } }
+    config.sessions.s1 = { projectHash: p1Hash, title: "S1", overrides: { autoApprove: false } }
     await writeConfig(config, path)
     const text = await readFile(path, "utf8")
     const parsed = JSON.parse(text)
@@ -152,10 +168,26 @@ test("writeConfig writes ordered JSON and readConfig round-trips", async () => {
       "projects",
       "sessions",
     ])
-    const read = await readConfig(path)
+    assert.equal(parsed.configVersion, 2)
+    const read = await readConfig(path, join(dir, "legacy.json"))
     assert.equal(read.deviceName, "laptop")
-    assert.equal(read.projects.p1.overrides.autoApprove, true)
+    assert.equal(read.projects[p1Hash].overrides.autoApprove, true)
     assert.equal(read.sessions.s1.overrides.autoApprove, false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("readConfig falls back to legacy config path", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "lark-bridge-config-legacy-"))
+  try {
+    const newPath = join(dir, "new.json")
+    const legacyPath = join(dir, "legacy.json")
+    await writeFile(legacyPath, JSON.stringify({ configVersion: 1, deviceName: "old", permission: false }))
+    const config = await readConfig(newPath, legacyPath)
+    assert.equal(config.configVersion, 2)
+    assert.equal(config.deviceName, "old")
+    assert.equal(config.notify.permission, false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

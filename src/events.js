@@ -1,6 +1,7 @@
 import { basename } from "node:path"
 import { CONFIG_PATH, getEffectiveConfig, readConfig } from "./config.js"
 import { createNotification, renderNotification } from "./notifications.js"
+import { normalizeDirectory, projectHash } from "./paths.js"
 
 function sessionDirectory(session, fallbackDirectory) {
   return session?.location?.directory || session?.directory || fallbackDirectory || ""
@@ -27,14 +28,14 @@ export async function handleOpenCodeEvent({
 }) {
   if (!event || typeof event.type !== "string") return
 
+  const localDirectory = directory ? normalizeDirectory(directory) : ""
   const lookup = async (sessionID) => {
     if (!sessionID) return undefined
     const session = await ctx.session.get({ sessionID }).catch(() => undefined)
     if (!session) return undefined
     const sessionDir = session?.location?.directory || session?.directory || ""
-    const sameProject = Boolean(projectID && session.projectID && session.projectID === projectID)
-    const sameLocation = Boolean(directory && sessionDir && sessionDir === directory)
-    return sameProject || sameLocation ? session : undefined
+    if (!localDirectory || !sessionDir) return undefined
+    return normalizeDirectory(sessionDir) === localDirectory ? session : undefined
   }
 
   const sendNotification = async (notification, effective) => {
@@ -63,7 +64,10 @@ export async function handleOpenCodeEvent({
       logger?.error?.(`[opencode-lark-bridge] ${error?.message || "config read failed"}`)
       return
     }
-    const effective = getEffectiveConfig(config, { projectID: session.projectID, sessionID })
+    const effective = getEffectiveConfig(config, {
+      projectHash: projectHash(sessionDirectory(session, directory)),
+      sessionID,
+    })
 
     let autoApproved = false
     if (effective.autoApprove && request.id) {
@@ -111,7 +115,10 @@ export async function handleOpenCodeEvent({
     logger?.error?.(`[opencode-lark-bridge] ${error?.message || "config read failed"}`)
     return
   }
-  const effective = getEffectiveConfig(config, { projectID: session.projectID, sessionID })
+  const effective = getEffectiveConfig(config, {
+    projectHash: projectHash(sessionDirectory(session, directory)),
+    sessionID,
+  })
   const succeeded = event.type === "session.execution.succeeded"
   const shouldNotify = succeeded ? effective.notify.completion : effective.notify.failure
   if (!shouldNotify) return

@@ -1,9 +1,9 @@
 import { readFile, writeFile, rename, mkdir } from "node:fs/promises"
-import { homedir } from "node:os"
-import { dirname, isAbsolute, join } from "node:path"
+import { dirname, join } from "node:path"
+import * as paths from "./paths.js"
+export { CONFIG_ROOT, CONFIG_PATH, LEGACY_CONFIG_PATH, expandHome, resolveConfigPath } from "./paths.js"
 
-export const CONFIG_ROOT = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode")
-export const CONFIG_PATH = join(CONFIG_ROOT, "lark-bridge.json")
+const { CONFIG_PATH, LEGACY_CONFIG_PATH, projectHash } = paths
 
 export class ConfigError extends Error {
   constructor(message) {
@@ -35,7 +35,7 @@ const DEFAULT_INBOUND = {
 }
 
 export const DEFAULT_CONFIG = {
-  configVersion: 1,
+  configVersion: 2,
   deviceName: "",
   autoApprove: false,
   notify: { ...DEFAULT_NOTIFY },
@@ -156,17 +156,6 @@ export function createDefaultConfig() {
   return clone(DEFAULT_CONFIG)
 }
 
-export function expandHome(path) {
-  if (path === "~") return homedir()
-  if (path.startsWith("~/")) return join(homedir(), path.slice(2))
-  return path
-}
-
-export function resolveConfigPath(path, configRoot = CONFIG_ROOT) {
-  const expanded = expandHome(path)
-  return isAbsolute(expanded) ? expanded : join(configRoot, expanded)
-}
-
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
@@ -189,11 +178,23 @@ function normalizeOverrideObject(raw) {
   return clone(raw)
 }
 
+function mergeDeep(base, override) {
+  if (!isObject(override)) return base
+  const result = isObject(base) ? clone(base) : {}
+  for (const [key, value] of Object.entries(override)) {
+    if (isObject(value) && isObject(result[key])) {
+      result[key] = mergeDeep(result[key], value)
+    } else {
+      result[key] = clone(value)
+    }
+  }
+  return result
+}
+
 export function normalizeConfig(raw) {
   const input = isObject(raw) ? raw : {}
   const config = createDefaultConfig()
-
-  config.configVersion = Number.isInteger(input.configVersion) && input.configVersion > 0 ? input.configVersion : 1
+  config.configVersion = 2
   config.deviceName = normalizeString(input.deviceName, config.deviceName).trim()
   config.autoApprove = normalizeBoolean(input.autoApprove, config.autoApprove)
 
@@ -220,12 +221,18 @@ export function normalizeConfig(raw) {
   config.inbound.allowConfigChanges = normalizeBoolean(inboundInput.allowConfigChanges, config.inbound.allowConfigChanges)
 
   if (isObject(input.projects)) {
-    for (const [projectID, entry] of Object.entries(input.projects)) {
+    for (const [key, entry] of Object.entries(input.projects)) {
       if (!isObject(entry)) continue
-      config.projects[projectID] = {
-        name: typeof entry.name === "string" ? entry.name : "",
-        directory: typeof entry.directory === "string" ? entry.directory : "",
-        overrides: normalizeOverrideObject(entry.overrides),
+      let hashKey = /^[0-9a-f]{64}$/i.test(key) ? key.toLowerCase() : ""
+      if (!hashKey) {
+        if (typeof entry.directory === "string" && entry.directory) hashKey = projectHash(entry.directory)
+      }
+      if (!hashKey) continue
+      const overrides = normalizeOverrideObject(entry.overrides)
+      if (Object.keys(overrides).length === 0) continue
+      const existing = config.projects[hashKey]
+      config.projects[hashKey] = {
+        overrides: existing ? mergeDeep(existing.overrides, overrides) : overrides,
       }
     }
   }
@@ -233,10 +240,13 @@ export function normalizeConfig(raw) {
   if (isObject(input.sessions)) {
     for (const [sessionID, entry] of Object.entries(input.sessions)) {
       if (!isObject(entry)) continue
+      const projectHashValue = typeof entry.projectHash === "string" ? entry.projectHash.toLowerCase() : ""
+      const overrides = normalizeOverrideObject(entry.overrides)
+      if (!projectHashValue && Object.keys(overrides).length === 0) continue
       config.sessions[sessionID] = {
-        projectID: typeof entry.projectID === "string" ? entry.projectID : "",
+        projectHash: projectHashValue,
         title: typeof entry.title === "string" ? entry.title : "",
-        overrides: normalizeOverrideObject(entry.overrides),
+        overrides,
       }
     }
   }
@@ -244,15 +254,25 @@ export function normalizeConfig(raw) {
   return config
 }
 
-export async function readConfig(configPath = CONFIG_PATH) {
-  try {
-    const text = await readFile(configPath, "utf8")
-    const parsed = JSON.parse(text)
-    return normalizeConfig(parsed)
-  } catch (error) {
-    if (error?.code === "ENOENT") return createDefaultConfig()
-    throw new ConfigError(`无法读取配置文件 ${configPath}: ${error?.message || "unknown error"}`)
+async function readConfigFile(path) {
+  const text = await readFile(path, "utf8")
+  const parsed = JSON.parse(text)
+  return normalizeConfig(parsed)
+}
+
+export async function readConfig(configPath = CONFIG_PATH, legacyPath = LEGACY_CONFIG_PATH) {
+  const candidates = [configPath]
+  if (legacyPath && legacyPath !== configPath) candidates.push(legacyPath)
+  for (const path of candidates) {
+    try {
+      return await readConfigFile(path)
+    } catch (error) {
+      if (error?.code === "ENOENT") continue
+      const reason = error instanceof SyntaxError ? `JSON 格式错误：${error.message}` : error?.message || "read failed"
+      throw new ConfigError(`无法读取配置文件 ${path}: ${reason}`)
+    }
   }
+  return createDefaultConfig()
 }
 
 function toOrderedConfig(config) {
@@ -278,7 +298,7 @@ export async function writeConfig(config, configPath = CONFIG_PATH) {
   const ordered = toOrderedConfig(normalized)
   const directory = dirname(configPath)
   await mkdir(directory, { recursive: true })
-  const tempPath = join(directory, `.lark-bridge.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
+  const tempPath = join(directory, `.config.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
   try {
     await writeFile(tempPath, `${JSON.stringify(ordered, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
     await rename(tempPath, configPath)
@@ -298,6 +318,7 @@ function getPath(object, path) {
 }
 
 function hasPath(object, path) {
+  if (!isObject(object)) return false
   const parts = path.split(".")
   let current = object
   for (const part of parts) {
@@ -337,23 +358,6 @@ function deletePath(object, path) {
   return removeAt(object, 0)
 }
 
-function isPlainObject(value) {
-  return isObject(value)
-}
-
-function mergeDeep(base, override) {
-  if (!isPlainObject(override)) return base
-  const result = isPlainObject(base) ? clone(base) : {}
-  for (const [key, value] of Object.entries(override)) {
-    if (isPlainObject(value) && isPlainObject(result[key])) {
-      result[key] = mergeDeep(result[key], value)
-    } else {
-      result[key] = clone(value)
-    }
-  }
-  return result
-}
-
 function baseConfigPart(config) {
   return {
     configVersion: config.configVersion,
@@ -365,35 +369,35 @@ function baseConfigPart(config) {
   }
 }
 
-export function getProjectOverrides(config, projectID) {
-  return projectID ? config.projects?.[projectID]?.overrides : undefined
+export function getProjectOverrides(config, projectHashValue) {
+  return projectHashValue ? config.projects?.[projectHashValue]?.overrides : undefined
 }
 
 export function getSessionOverrides(config, sessionID) {
   return sessionID ? config.sessions?.[sessionID]?.overrides : undefined
 }
 
-export function getEffectiveConfig(config, { projectID, sessionID } = {}) {
+export function getEffectiveConfig(config, { projectHash: projectHashValue, sessionID } = {}) {
   let effective = baseConfigPart(config)
-  const projectOverrides = getProjectOverrides(config, projectID)
+  const projectOverrides = getProjectOverrides(config, projectHashValue)
   if (projectOverrides) effective = mergeDeep(effective, projectOverrides)
   const sessionOverrides = getSessionOverrides(config, sessionID)
   if (sessionOverrides) effective = mergeDeep(effective, sessionOverrides)
   return effective
 }
 
-export function getConfigValueInfo(config, key, { projectID, sessionID } = {}) {
+export function getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID } = {}) {
   if (!Object.prototype.hasOwnProperty.call(CONFIG_FIELDS, key)) {
     throw new ConfigError(`未知配置项：${key}`)
   }
   const field = CONFIG_FIELDS[key]
   const globalValue = getPath(baseConfigPart(config), key)
-  const chain = [{ scope: "global", value: getPath(baseConfigPart(config), key), overridden: true }]
+  const chain = [{ scope: "global", value: globalValue, overridden: true }]
   let value = globalValue
   let source = "global"
 
-  if (projectID) {
-    const projectOverrides = getProjectOverrides(config, projectID)
+  if (projectHashValue) {
+    const projectOverrides = getProjectOverrides(config, projectHashValue)
     const projectHas = hasPath(projectOverrides, key)
     if (projectHas) {
       value = getPath(projectOverrides, key)
@@ -415,21 +419,31 @@ export function getConfigValueInfo(config, key, { projectID, sessionID } = {}) {
   return { key, value, source, chain, field }
 }
 
-export function getAllConfigValueInfos(config, { projectID, sessionID } = {}) {
-  return Object.keys(CONFIG_FIELDS).map((key) => getConfigValueInfo(config, key, { projectID, sessionID }))
+export function getAllConfigValueInfos(config, { projectHash: projectHashValue, sessionID } = {}) {
+  return Object.keys(CONFIG_FIELDS).map((key) => getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID }))
+}
+
+const BOOLEAN_VALUES = {
+  true: true,
+  "1": true,
+  on: true,
+  yes: true,
+  false: false,
+  "0": false,
+  off: false,
+  no: false,
 }
 
 function parseBoolean(raw) {
   const normalized = raw.trim().toLowerCase()
-  if (["true", "1", "on", "yes"].includes(normalized)) return true
-  if (["false", "0", "off", "no"].includes(normalized)) return false
+  if (Object.prototype.hasOwnProperty.call(BOOLEAN_VALUES, normalized)) return BOOLEAN_VALUES[normalized]
   throw new ConfigError(`无效的布尔值：${raw}（可用 true/false/on/off/1/0）`)
 }
 
-function parseString(key, raw, field) {
+function parseString(key, raw) {
   const value = raw === '""' || raw === "''" ? "" : raw
   if (/[\r\n\t]/.test(value) || /[\u0000-\u001f\u007f]/.test(value)) {
-    throw new ConfigError(`无效的字符串：不能包含换行或控制字符`)
+    throw new ConfigError("无效的字符串：不能包含换行或控制字符")
   }
   if (key === "deviceName") {
     const trimmed = value.trim()
@@ -457,9 +471,7 @@ function parseStringArray(raw) {
   if (trimmed.startsWith("[")) {
     try {
       const parsed = JSON.parse(trimmed)
-      if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) {
-        throw new Error("not string array")
-      }
+      if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) throw new Error("not string array")
       return [...new Set(parsed.map((item) => item.trim()).filter(Boolean))]
     } catch {
       throw new ConfigError(`无效的字符串数组：${raw}（使用 [] 清空或使用逗号分隔）`)
@@ -473,7 +485,7 @@ export function parseConfigValue(key, raw) {
   if (!field) throw new ConfigError(`未知配置项：${key}`)
   if (typeof raw !== "string") throw new ConfigError("配置值必须是字符串")
   if (field.type === "boolean") return parseBoolean(raw)
-  if (field.type === "string") return parseString(key, raw, field)
+  if (field.type === "string") return parseString(key, raw)
   if (field.type === "string[]") return parseStringArray(raw)
   if (field.type === "integer") {
     if (!/^-?\d+$/.test(raw.trim())) throw new ConfigError(`无效的整数：${raw}`)
@@ -490,51 +502,27 @@ export function parseConfigValue(key, raw) {
   throw new ConfigError(`不支持的配置类型：${field.type}`)
 }
 
-function ensureProjectEntry(config, project) {
-  if (!project?.id) throw new ConfigError("缺少项目信息")
-  if (!config.projects[project.id]) {
-    config.projects[project.id] = {
-      name: project.name || "",
-      directory: project.directory || "",
-      overrides: {},
-    }
-  } else {
-    if (project.name) config.projects[project.id].name = project.name
-    if (project.directory) config.projects[project.id].directory = project.directory
-    if (!isObject(config.projects[project.id].overrides)) config.projects[project.id].overrides = {}
-  }
-  return config.projects[project.id]
+function ensureProjectEntry(config, projectHashValue) {
+  if (!projectHashValue) throw new ConfigError("缺少项目信息")
+  if (!isObject(config.projects[projectHashValue])) config.projects[projectHashValue] = { overrides: {} }
+  if (!isObject(config.projects[projectHashValue].overrides)) config.projects[projectHashValue].overrides = {}
+  return config.projects[projectHashValue]
 }
 
 function ensureSessionEntry(config, session) {
   if (!session?.id) throw new ConfigError("缺少会话信息")
   if (!config.sessions[session.id]) {
     config.sessions[session.id] = {
-      projectID: session.projectID || "",
+      projectHash: session.projectHash || "",
       title: session.title || "",
       overrides: {},
     }
   } else {
-    if (session.projectID) config.sessions[session.id].projectID = session.projectID
+    if (session.projectHash) config.sessions[session.id].projectHash = session.projectHash
     if (session.title !== undefined) config.sessions[session.id].title = session.title
     if (!isObject(config.sessions[session.id].overrides)) config.sessions[session.id].overrides = {}
   }
   return config.sessions[session.id]
-}
-
-function getScopeTarget(config, { scope, key, projectID, sessionID }) {
-  if (scope === "global") return { target: config }
-  if (scope === "project") {
-    if (!projectID) throw new ConfigError("项目级配置需要指定项目")
-    const entry = config.projects[projectID]
-    return { target: entry?.overrides, entry }
-  }
-  if (scope === "session") {
-    if (!sessionID) throw new ConfigError("会话级配置需要指定会话")
-    const entry = config.sessions[sessionID]
-    return { target: entry?.overrides, entry }
-  }
-  throw new ConfigError(`未知配置作用域：${scope}`)
 }
 
 function cleanerEmptyEntry(config, scope, id) {
@@ -546,74 +534,68 @@ function cleanerEmptyEntry(config, scope, id) {
   }
 }
 
-export function setConfigValue(config, { scope = "global", key, value, project, session }) {
+export function setConfigValue(config, { scope = "global", key, value, projectHash: projectHashValue, session }) {
   if (!Object.prototype.hasOwnProperty.call(CONFIG_FIELDS, key)) throw new ConfigError(`未知配置项：${key}`)
   if (!ALL_SCOPES.includes(scope)) throw new ConfigError(`未知配置作用域：${scope}`)
-  const projectID = project?.id
   const sessionID = session?.id
-  const before = getConfigValueInfo(config, key, { projectID, sessionID }).value
+  const before = getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID }).value
 
   if (scope === "global") {
-    if (JSON.stringify(before) === JSON.stringify(value)) {
-      return { value: before, oldValue: before, changed: false }
-    }
+    if (JSON.stringify(before) === JSON.stringify(value)) return { value: before, oldValue: before, changed: false }
     setPath(config, key, value)
     return { value, oldValue: before, changed: true }
   }
 
   if (scope === "project") {
-    if (!projectID) throw new ConfigError("项目级配置需要指定项目")
-    if (JSON.stringify(before) === JSON.stringify(value)) {
-      return { value: before, oldValue: before, changed: false }
-    }
-    const entry = ensureProjectEntry(config, project)
+    if (!projectHashValue) throw new ConfigError("项目级配置需要指定项目")
+    if (JSON.stringify(before) === JSON.stringify(value)) return { value: before, oldValue: before, changed: false }
+    const entry = ensureProjectEntry(config, projectHashValue)
     setPath(entry.overrides, key, value)
-    const after = getConfigValueInfo(config, key, { projectID }).value
+    const after = getConfigValueInfo(config, key, { projectHash: projectHashValue }).value
     return { value: after, oldValue: before, changed: true }
   }
 
   if (!sessionID) throw new ConfigError("会话级配置需要指定会话")
-  if (JSON.stringify(before) === JSON.stringify(value)) {
-    return { value: before, oldValue: before, changed: false }
-  }
+  if (JSON.stringify(before) === JSON.stringify(value)) return { value: before, oldValue: before, changed: false }
   const entry = ensureSessionEntry(config, session)
   setPath(entry.overrides, key, value)
-  const after = getConfigValueInfo(config, key, { projectID, sessionID }).value
+  const after = getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID }).value
   return { value: after, oldValue: before, changed: true }
 }
 
-export function resetConfigValue(config, { scope = "global", key, projectID, sessionID }) {
+export function resetConfigValue(config, { scope = "global", key, projectHash: projectHashValue, sessionID }) {
   if (!Object.prototype.hasOwnProperty.call(CONFIG_FIELDS, key)) throw new ConfigError(`未知配置项：${key}`)
   if (!ALL_SCOPES.includes(scope)) throw new ConfigError(`未知配置作用域：${scope}`)
 
   if (scope === "global") {
     const oldValue = getConfigValueInfo(config, key).value
     const defaultValue = getPath(createDefaultConfig(), key)
-    if (JSON.stringify(oldValue) === JSON.stringify(defaultValue)) {
-      return { value: oldValue, oldValue, changed: false }
-    }
+    if (JSON.stringify(oldValue) === JSON.stringify(defaultValue)) return { value: oldValue, oldValue, changed: false }
     setPath(config, key, defaultValue)
     return { value: defaultValue, oldValue, changed: true }
   }
 
   if (scope === "project") {
-    if (!projectID) throw new ConfigError("项目级配置需要指定项目")
-    const entry = config.projects[projectID]
-    if (!entry) return { value: getConfigValueInfo(config, key, { projectID }).value, oldValue: getConfigValueInfo(config, key, { projectID }).value, changed: false }
-    const oldValue = getConfigValueInfo(config, key, { projectID }).value
+    if (!projectHashValue) throw new ConfigError("项目级配置需要指定项目")
+    const entry = config.projects[projectHashValue]
+    if (!entry) {
+      const current = getConfigValueInfo(config, key, { projectHash: projectHashValue }).value
+      return { value: current, oldValue: current, changed: false }
+    }
+    const oldValue = getConfigValueInfo(config, key, { projectHash: projectHashValue }).value
     const removed = deletePath(entry.overrides, key)
-    cleanerEmptyEntry(config, "project", projectID)
-    const newValue = getConfigValueInfo(config, key, { projectID }).value
+    cleanerEmptyEntry(config, "project", projectHashValue)
+    const newValue = getConfigValueInfo(config, key, { projectHash: projectHashValue }).value
     return { value: newValue, oldValue, changed: removed || JSON.stringify(oldValue) !== JSON.stringify(newValue) }
   }
 
   if (!sessionID) throw new ConfigError("会话级配置需要指定会话")
   const entry = config.sessions[sessionID]
-  const oldValue = getConfigValueInfo(config, key, { projectID, sessionID }).value
+  const oldValue = getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID }).value
   if (!entry) return { value: oldValue, oldValue, changed: false }
   const removed = deletePath(entry.overrides, key)
   cleanerEmptyEntry(config, "session", sessionID)
-  const newValue = getConfigValueInfo(config, key, { projectID, sessionID }).value
+  const newValue = getConfigValueInfo(config, key, { projectHash: projectHashValue, sessionID }).value
   return { value: newValue, oldValue, changed: removed || JSON.stringify(oldValue) !== JSON.stringify(newValue) }
 }
 

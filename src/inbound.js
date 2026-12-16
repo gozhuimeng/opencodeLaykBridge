@@ -2,8 +2,11 @@ import { readFile } from "node:fs/promises"
 import { CONFIG_PATH, readConfig, resolveConfigPath } from "./config.js"
 import { createCommandHandler } from "./commands.js"
 import { createLarkClient } from "./lark.js"
+
 import { devicePrefix } from "./notifications.js"
 import { createOpenCodeClient, createOpenCodeResolver } from "./opencode.js"
+import { PROJECTS_PATH } from "./paths.js"
+import { createProjectRegistry, createProjectResolver } from "./projects.js"
 
 const REGISTRY_SYMBOL = Symbol.for("opencode-lark-bridge.inbound.registry")
 const MAX_SEEN_MESSAGES = 2000
@@ -181,6 +184,7 @@ async function readLarkCredentials(credentialsFile) {
 
 export async function startInbound({
   configPath = CONFIG_PATH,
+  projectsPath = PROJECTS_PATH,
   larkClient = createLarkClient(),
   logger = console,
   sdkLoader,
@@ -203,25 +207,28 @@ export async function startInbound({
   }
 
   const key = `${config.lark.apiBaseUrl}|${credentials.app_id}`
-  const registry = getRegistry()
-  let entry = registry.get(key)
+  const wsRegistry = getRegistry()
+  let entry = wsRegistry.get(key)
   const lease = { active: true }
 
   const opencodeClient = createOpenCodeClient()
-  const resolver = createOpenCodeResolver(opencodeClient)
+  const opencodeResolver = createOpenCodeResolver(opencodeClient)
+  const projectRegistry = createProjectRegistry({ projectsPath })
+  const resolver = createProjectResolver({ registry: projectRegistry, opencodeResolver })
   const handleCommand = createCommandHandler({
     configPath,
     resolveProject: resolver.resolveProject,
     resolveSession: resolver.resolveSession,
-    listSessions: resolver.listSessions,
-    promptSession: resolver.promptSession,
-    interruptSession: resolver.interruptSession,
+    listSessions: opencodeResolver.listSessions,
+    promptSession: opencodeResolver.promptSession,
+    interruptSession: opencodeResolver.interruptSession,
+    moveProject: projectRegistry.moveProject,
   })
   const processor = createInboundProcessor({ configPath, larkClient, handleCommand, logger })
 
   if (!entry) {
     entry = { wsClient: null, leases: new Set(), ready: null, processor }
-    registry.set(key, entry)
+    wsRegistry.set(key, entry)
     entry.ready = (async () => {
       let sdk
       try {
@@ -249,7 +256,7 @@ export async function startInbound({
       entry.wsClient = wsClient
       await wsClient.start({ eventDispatcher })
     })().catch((error) => {
-      if (registry.get(key) === entry) registry.delete(key)
+      if (wsRegistry.get(key) === entry) wsRegistry.delete(key)
       throw error
     })
   } else {
@@ -276,7 +283,7 @@ export async function startInbound({
       } catch (error) {
         logger?.error?.(`[opencode-lark-bridge] Lark inbound close failed: ${error?.message || "unknown error"}`)
       }
-      if (registry.get(key) === entry) registry.delete(key)
+      if (wsRegistry.get(key) === entry) wsRegistry.delete(key)
     }
   }
 }

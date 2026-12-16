@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { homedir } from "node:os"
-import { expandHome } from "./config.js"
+import { expandHome, normalizeDirectory } from "./paths.js"
 
 const DEFAULT_TIMEOUT_MS = 8000
 const MAX_SESSION_SCAN = 500
@@ -147,16 +147,17 @@ export function createOpenCodeClient({ serviceFile, fetchImpl = globalThis.fetch
 }
 
 function projectInfo(project) {
-  const directory = project?.canonical || project?.directory || ""
+  const directory = normalizeDirectory(project?.canonical || project?.directory || project?.worktree || "")
   return {
     id: project.id,
+    originalId: project.id,
     name: directory ? basename(directory) : project.id,
     directory,
   }
 }
 
-function candidateProjectText(project) {
-  return `${project.name} (${project.id.slice(0, 8)}… ${project.directory})`
+function candidateText(project) {
+  return `${project.name} (${project.directory})`
 }
 
 function candidateSessionText(session) {
@@ -164,43 +165,47 @@ function candidateSessionText(session) {
 }
 
 export function createOpenCodeResolver(client) {
+  async function uniqueProjects() {
+    const projects = (await client.listProjects()).map(projectInfo).filter((project) => project.directory)
+    const byDirectory = new Map()
+    for (const project of projects) {
+      if (!byDirectory.has(project.directory)) byDirectory.set(project.directory, project)
+    }
+    return [...byDirectory.values()]
+  }
+
   async function resolveProject(ref) {
-    const projects = (await client.listProjects()).map(projectInfo)
+    const projects = await uniqueProjects()
     const query = String(ref || "").trim()
     if (!query) throw new OpenCodeError("项目引用不能为空")
     const lower = query.toLowerCase()
-    const expanded = query.startsWith("~") ? expandHome(query) : query
+    const expanded = query.startsWith("~") ? normalizeDirectory(expandHome(query)) : query
     const matches = projects.filter((project) => {
-      if (project.id === query) return true
+      if (normalizeDirectory(expanded) === project.directory && (query.startsWith("/") || query.startsWith("~"))) return true
       if (project.name.toLowerCase() === lower) return true
-      if (project.directory === expanded) return true
-      if (query.length >= 4 && project.id.toLowerCase().startsWith(lower)) return true
+      if (project.id === query || project.originalId === query) return true
       return false
     })
-    const unique = [...new Map(matches.map((project) => [project.id, project])).values()]
+    const unique = [...new Map(matches.map((project) => [project.directory, project])).values()]
     if (unique.length === 0) throw new OpenCodeError(`未知项目：${query}`)
     if (unique.length > 1) {
-      throw new OpenCodeError(`项目引用 "${query}" 匹配到多个项目：\n${unique.map((project) => `- ${candidateProjectText(project)}`).join("\n")}`)
+      throw new OpenCodeError(`项目引用 "${query}" 匹配到多个项目：\n${unique.map((project) => `- ${candidateText(project)}`).join("\n")}`)
     }
     return unique[0]
   }
 
-  async function sessionWithProject(session, projects) {
-    const directory = session.location?.directory || session.directory || ""
-    let project = projects.find((item) => item.id === session.projectID)
-    if (!project) {
-      project = {
-        id: session.projectID || "",
-        name: directory ? basename(directory) : "",
-        directory,
-      }
-    }
+  function sessionWithProject(session) {
+    const directory = normalizeDirectory(session.location?.directory || session.directory || "")
     return {
       id: session.id,
-      projectID: session.projectID || project.id,
+      projectID: session.projectID || "",
       title: session.title || "",
       directory,
-      project,
+      projectDirectory: directory,
+      project: {
+        directory,
+        name: directory ? basename(directory) : "",
+      },
       raw: session,
     }
   }
@@ -208,12 +213,11 @@ export function createOpenCodeResolver(client) {
   async function resolveSession(ref) {
     const query = String(ref || "").trim()
     if (!query) throw new OpenCodeError("会话引用不能为空")
-    const projects = (await client.listProjects()).map(projectInfo)
 
     if (query.startsWith("ses_")) {
       try {
         const session = await client.getSession(query)
-        if (session?.id) return sessionWithProject(session, projects)
+        if (session?.id) return sessionWithProject(session)
       } catch (error) {
         if (!/HTTP 404/.test(error?.message || "")) throw error
       }
@@ -236,26 +240,24 @@ export function createOpenCodeResolver(client) {
     if (unique.length > 1) {
       throw new OpenCodeError(`会话引用 "${query}" 匹配到多个会话：\n${unique.map((session) => `- ${candidateSessionText(session)}`).join("\n")}`)
     }
-    return sessionWithProject(unique[0], projects)
+    return sessionWithProject(unique[0])
   }
 
   async function listSessionsForDisplay(limit = 10) {
     const safeLimit = Math.max(1, Math.min(50, Number(limit) || 10))
-    const [page, active, projects] = await Promise.all([
+    const [page, active] = await Promise.all([
       client.listSessions({ limit: safeLimit, order: "desc", parentID: "null" }),
       client.listActiveSessions().catch(() => ({})),
-      client.listProjects().catch(() => []),
     ])
-    const projectMap = new Map(projects.map((project) => [project.id, projectInfo(project)]))
     return page.data.map((session) => {
-      const directory = session.location?.directory || ""
-      const project = projectMap.get(session.projectID) || { id: session.projectID || "", name: directory ? basename(directory) : "", directory }
+      const directory = session.location?.directory || session.directory || ""
       const running = Boolean(active?.[session.id]?.type === "running" || active?.[session.id] === "running")
       return {
         id: session.id,
         title: session.title || "",
-        projectID: session.projectID || project.id,
-        projectName: project.name || "",
+        projectID: session.projectID || "",
+        projectDirectory: directory,
+        projectName: directory ? basename(directory) : "",
         status: running ? "running" : "idle",
         updatedAt: session.time?.updated || session.time?.created || 0,
       }

@@ -1,3 +1,4 @@
+import { basename } from "node:path"
 import {
   CONFIG_FIELDS,
   CONFIG_PATH,
@@ -13,6 +14,7 @@ import {
   writeConfig,
 } from "./config.js"
 import { devicePrefix } from "./notifications.js"
+import { expandHome, normalizeDirectory, projectHash, shortProjectHash } from "./paths.js"
 
 export class CommandError extends Error {
   constructor(message) {
@@ -62,7 +64,6 @@ class Tokenizer {
         this.index += 1
       }
       if (this.index < input.length) this.index += 1
-      // Attach remaining characters for partially quoted tokens.
       while (this.index < input.length && !/\s/.test(input[this.index])) {
         value += input[this.index]
         this.index += 1
@@ -88,11 +89,6 @@ export function tokenize(input) {
   return tokens
 }
 
-function shortID(id) {
-  if (!id) return ""
-  return id.length > 12 ? `${id.slice(0, 8)}…` : id
-}
-
 function shortSessionID(id) {
   if (!id) return ""
   return id.length > 12 ? `${id.slice(0, 12)}…` : id
@@ -107,12 +103,16 @@ function typeText(field) {
   return TYPE_LABELS[field.type] || field.type
 }
 
+function projectDisplay(project) {
+  const name = project?.name || basename(project?.directory || "") || "(未知项目)"
+  const hashRef = project?.hash ? `#${shortProjectHash(project.hash)}` : ""
+  return `${name}${hashRef ? ` (${hashRef})` : ""}`
+}
+
 function describeScope(scopeInfo) {
   if (scopeInfo.scope === "global") return "全局"
-  if (scopeInfo.scope === "project") {
-    return `项目 ${scopeInfo.project?.name || shortID(scopeInfo.projectID)} (${shortID(scopeInfo.projectID)})`
-  }
-  return `会话 ${scopeInfo.session?.title || shortID(scopeInfo.sessionID)} (${scopeInfo.sessionID})`
+  if (scopeInfo.scope === "project") return `项目 ${projectDisplay(scopeInfo.project)}`
+  return `会话 ${scopeInfo.session?.title || shortSessionID(scopeInfo.sessionID)} (${scopeInfo.sessionID})`
 }
 
 function commandErrorHeader(command, subcommand) {
@@ -120,6 +120,7 @@ function commandErrorHeader(command, subcommand) {
     if (subcommand === "set" || subcommand === "reset") return "配置修改失败"
     if (subcommand === "describe") return "配置说明查询失败"
     if (subcommand === "get" || subcommand === "show") return "配置查询失败"
+    if (subcommand === "move-project") return "项目配置迁移失败"
     return "命令执行失败"
   }
   if (command === "sessions" || command === "status") return "状态查询失败"
@@ -127,14 +128,9 @@ function commandErrorHeader(command, subcommand) {
   return "命令执行失败"
 }
 
-function formatFieldValue(value) {
-  return formatValue(value)
-}
-
 function formatDescribe(key) {
   const field = describeConfigField(key)
-  const body = [`配置说明 · ${key}`, `作用：${field.description}`, `类型：${typeText(field)}`, `默认值：${formatFieldValue(field.default)}`]
-
+  const body = [`配置说明 · ${key}`, `作用：${field.description}`, `类型：${typeText(field)}`, `默认值：${formatValue(field.default)}`]
   if (field.type === "boolean") {
     body.push("可选值：true / false / on / off / 1 / 0")
   } else if (field.type === "integer") {
@@ -162,23 +158,19 @@ function detectSubcommand(tokens) {
       index += 1
       continue
     }
-    if (token.value.toLowerCase() === "get" || token.value.toLowerCase() === "set" || token.value.toLowerCase() === "describe" || token.value.toLowerCase() === "reset") {
-      return token.value.toLowerCase()
-    }
+    const lower = token.value.toLowerCase()
+    if (["get", "set", "describe", "reset", "move-project"].includes(lower)) return lower
     return "show"
   }
   return "show"
 }
 
 function formatConfigValueResult(deviceName, info, scopeText) {
-  const lines = [`${info.key} = ${formatFieldValue(info.value)}`, `类型：${typeText(info.field)}`, `作用域：${scopeText}`]
+  const lines = [`${info.key} = ${formatValue(info.value)}`, `类型：${typeText(info.field)}`, `作用域：${scopeText}`]
   if (info.chain.length > 1) {
     lines.push(`来源：${SOURCE_LABELS[info.source] || info.source}`)
     const chain = info.chain
-      .map((entry) => {
-        const label = { global: "全局", project: "项目", session: "会话" }[entry.scope]
-        return `${label} ${formatFieldValue(entry.value)}`
-      })
+      .map((entry) => `${({ global: "全局", project: "项目", session: "会话" })[entry.scope]} ${formatValue(entry.value)}`)
       .join(" → ")
     lines.push(`继承链：${chain}`)
   } else {
@@ -216,23 +208,27 @@ function parseScope(tokens) {
 async function resolveScope({ projectRef, sessionRef }, resolveProject, resolveSession) {
   if (projectRef !== undefined) {
     const project = await resolveProject(projectRef)
-    if (!project?.id) throw new CommandError(`无法解析项目：${projectRef}`)
-    return { scope: "project", projectID: project.id, project }
+    if (!project?.hash) throw new CommandError(`无法解析项目：${projectRef}`)
+    return { scope: "project", projectHash: project.hash, project }
   }
   if (sessionRef !== undefined) {
     const session = await resolveSession(sessionRef)
     if (!session?.id) throw new CommandError(`无法解析会话：${sessionRef}`)
-    const projectID = session.projectID || session.project?.id || ""
-    const project = session.project || (projectID ? { id: projectID, name: "", directory: "" } : undefined)
-    return { scope: "session", projectID, sessionID: session.id, session, project }
+    let project = session.project
+    if (!project?.hash) {
+      const directory = project?.directory || session.projectDirectory || session.directory
+      if (!directory) throw new CommandError(`无法确定会话项目目录：${sessionRef}`)
+      project = await resolveProject(directory)
+    }
+    return { scope: "session", projectHash: project.hash, sessionID: session.id, session, project }
   }
   return { scope: "global" }
 }
 
 function effectiveScopeIDs(scopeInfo) {
   if (scopeInfo.scope === "global") return {}
-  if (scopeInfo.scope === "project") return { projectID: scopeInfo.projectID }
-  return { projectID: scopeInfo.projectID, sessionID: scopeInfo.sessionID }
+  if (scopeInfo.scope === "project") return { projectHash: scopeInfo.projectHash }
+  return { projectHash: scopeInfo.projectHash, sessionID: scopeInfo.sessionID }
 }
 
 function helpText() {
@@ -242,6 +238,7 @@ function helpText() {
     "/config describe <key>",
     "/config set [--project <引用> | --session <引用>] <key> <value>",
     "/config reset [--project <引用> | --session <引用>] <key>",
+    "/config move-project <旧项目引用> <新目录>",
     "/whoami",
     "/status",
     "/sessions [limit]",
@@ -250,8 +247,14 @@ function helpText() {
     "/prompt <会话引用> <文本>",
     "/stop [<会话引用>]",
     "",
-    "作用域不写时为全局；--project 支持项目名、projectID、唯一 projectID 前缀或完整路径；--session 支持完整 sessionID 或唯一前缀/后缀。",
+    "项目引用：完整目录路径、目录 basename、或 hash 短引用（如 #a3f9c2d1，至少 4 位）。",
+    "会话引用：完整 sessionID、唯一片段或 /sessions 显示的短引用。",
+    "项目级配置以目录 hash 为键；重命名目录后用 /config move-project 仅迁移插件配置。",
   ].join("\n")
+}
+
+function projectLine(project) {
+  return `项目：${projectDisplay(project)}`
 }
 
 export function createCommandHandler({
@@ -272,6 +275,9 @@ export function createCommandHandler({
   },
   interruptSession = async () => {
     throw new CommandError("中断会话功能不可用")
+  },
+  moveProject = async () => {
+    throw new CommandError("项目迁移功能不可用")
   },
 } = {}) {
   const targets = new Map()
@@ -308,13 +314,24 @@ export function createCommandHandler({
         }
         const sessions = await listSessions(limit)
         if (!sessions || sessions.length === 0) return reply(currentDeviceName, "最近会话\n暂无会话")
+        const projectCache = new Map()
         const lines = []
-        sessions.forEach((session, index) => {
-          lines.push(
-            `${index + 1}. ${session.title || "(未命名会话)"} (${shortSessionID(session.id)}) [${session.status || "idle"}]`,
-          )
-          lines.push(`   项目：${session.projectName || "(未知项目)"}`)
-        })
+        for (const [index, session] of sessions.entries()) {
+          const directory = session.projectDirectory || ""
+          let project = undefined
+          if (directory) {
+            if (!projectCache.has(directory)) {
+              projectCache.set(
+                directory,
+                await resolveProject(directory).catch(() => undefined),
+              )
+            }
+            project = projectCache.get(directory)
+          }
+          const projectText = project ? projectDisplay(project) : session.projectName || "(未知项目)"
+          lines.push(`${index + 1}. ${session.title || "(未命名会话)"} (${shortSessionID(session.id)}) [${session.status || "idle"}]`)
+          lines.push(`   项目：${projectText}`)
+        }
         return reply(currentDeviceName, "最近会话", lines)
       }
 
@@ -328,7 +345,7 @@ export function createCommandHandler({
         if (targetID) {
           try {
             const session = await resolveSession(targetID)
-            targetLine = `当前会话：${session.title || "(未命名会话)"} (${session.id})\n项目：${session.project?.name || ""}`
+            targetLine = `当前会话：${session.title || "(未命名会话)"} (${session.id})\n${projectLine(session.project)}`
           } catch {
             targetLine = `当前会话：${targetID}（已不存在）`
           }
@@ -349,7 +366,7 @@ export function createCommandHandler({
         targets.set(chatId, session.id)
         return reply(currentDeviceName, "已选择会话", [
           `会话：${session.title || "(未命名会话)"}`,
-          `项目：${session.project?.name || ""}`,
+          projectLine(session.project),
           `ID：${session.id}`,
         ])
       }
@@ -364,13 +381,19 @@ export function createCommandHandler({
         const looksExplicit = first.startsWith("ses_")
         if (looksExplicit && args.length >= 2) {
           session = await resolveSession(first)
-          promptText = args.slice(1).map((token) => token.value).join(" ")
+          promptText = args
+            .slice(1)
+            .map((token) => token.value)
+            .join(" ")
         } else if (targetID) {
           session = await resolveSession(targetID)
           promptText = args.map((token) => token.value).join(" ")
         } else if (args.length >= 2) {
           session = await resolveSession(first)
-          promptText = args.slice(1).map((token) => token.value).join(" ")
+          promptText = args
+            .slice(1)
+            .map((token) => token.value)
+            .join(" ")
         } else {
           throw new CommandError("未选择会话；请先使用 /use <会话引用>，或使用 /prompt <会话引用> <文本>")
         }
@@ -379,7 +402,7 @@ export function createCommandHandler({
         await promptSession(session.id, promptText)
         return reply(currentDeviceName, "已发送指令", [
           `会话：${session.title || "(未命名会话)"}`,
-          `项目：${session.project?.name || ""}`,
+          projectLine(session.project),
           `ID：${session.id}`,
         ])
       }
@@ -398,7 +421,7 @@ export function createCommandHandler({
         await interruptSession(session.id)
         return reply(currentDeviceName, "已发送中断请求", [
           `会话：${session.title || "(未命名会话)"}`,
-          `项目：${session.project?.name || ""}`,
+          projectLine(session.project),
           `ID：${session.id}`,
         ])
       }
@@ -412,7 +435,7 @@ export function createCommandHandler({
 
       if (scopeParsed.positional.length === 0) {
         subcommand = "show"
-      } else if (["get", "set", "describe", "reset"].includes(scopeParsed.positional[0].value.toLowerCase())) {
+      } else if (["get", "set", "describe", "reset", "move-project"].includes(scopeParsed.positional[0].value.toLowerCase())) {
         subcommand = scopeParsed.positional[0].value.toLowerCase()
         scopeParsed.positional = scopeParsed.positional.slice(1)
       } else {
@@ -422,6 +445,59 @@ export function createCommandHandler({
 
       if ((subcommand === "set" || subcommand === "reset") && !allowConfigChanges) {
         throw new CommandError("inbound.allowConfigChanges 已关闭，禁止通过飞书修改配置")
+      }
+      if (subcommand === "move-project" && !allowConfigChanges) {
+        throw new CommandError("inbound.allowConfigChanges 已关闭，禁止通过飞书修改配置")
+      }
+
+      if (subcommand === "move-project") {
+        if (scopeParsed.projectRef !== undefined || scopeParsed.sessionRef !== undefined) {
+          throw new CommandError("move-project 不接受 --project 或 --session")
+        }
+        if (scopeParsed.positional.length < 2) {
+          throw new CommandError("用法：/config move-project <旧项目引用> <新目录>")
+        }
+        const oldRef = scopeParsed.positional[0].value
+        const newDirectoryRaw = scopeParsed.positional
+          .slice(1)
+          .map((token) => token.value)
+          .join(" ")
+        const oldProject = await resolveProject(oldRef)
+        if (!oldProject?.hash || !oldProject?.directory) throw new CommandError(`无法解析旧项目：${oldRef}`)
+        const newDirectory = normalizeDirectory(expandHome(newDirectoryRaw))
+        const newHash = projectHash(newDirectory)
+        const config = await readConfigFn(configPath)
+        currentDeviceName = config.deviceName
+        if (config.projects[newHash]) {
+          throw new CommandError("目标目录已有项目级配置，未覆盖")
+        }
+        const moved = await moveProject(oldProject.hash, newDirectory)
+        if (moved?.unchanged) {
+          return reply(config.deviceName, "项目配置未变化", [
+            `项目：${projectDisplay({ hash: moved.newHash, directory: moved.newDirectory, name: basename(moved.newDirectory) })}`,
+          ])
+        }
+        let configChanged = false
+        if (config.projects[oldProject.hash]) {
+          config.projects[newHash] = config.projects[oldProject.hash]
+          delete config.projects[oldProject.hash]
+          configChanged = true
+        }
+        for (const session of Object.values(config.sessions || {})) {
+          if (session && session.projectHash === oldProject.hash) {
+            session.projectHash = newHash
+            configChanged = true
+          }
+        }
+        if (configChanged) await writeConfigFn(config, configPath)
+        const historyCount = moved?.record?.history?.length || 0
+        return reply(config.deviceName, "项目配置已迁移", [
+          `旧项目：#${shortProjectHash(moved.oldHash)} ${moved.oldDirectory}`,
+          `新项目：#${shortProjectHash(moved.newHash)} ${moved.newDirectory}`,
+          config.projects[newHash] ? "项目级配置：已迁移" : "项目级配置：无（仅迁移登记记录）",
+          `历史记录：已追加（共 ${historyCount} 条）`,
+          "仅更新插件配置，未移动任何文件。",
+        ])
       }
 
       if (subcommand === "describe") {
@@ -443,7 +519,7 @@ export function createCommandHandler({
         const infos = getAllConfigValueInfos(config, ids)
         const lines = [`作用域：${scopeText}`]
         for (const info of infos) {
-          lines.push(`${info.key} = ${formatFieldValue(info.value)}（来源：${SOURCE_LABELS[info.source] || info.source}）`)
+          lines.push(`${info.key} = ${formatValue(info.value)}（来源：${SOURCE_LABELS[info.source] || info.source}）`)
         }
         return reply(config.deviceName, "当前配置", lines)
       }
@@ -474,22 +550,19 @@ export function createCommandHandler({
           scope: scopeInfo.scope,
           key,
           value,
-          project: scopeInfo.project,
-          session: scopeInfo.session
-            ? {
-                id: scopeInfo.sessionID,
-                projectID: scopeInfo.projectID,
-                title: scopeInfo.session.title || "",
-              }
-            : undefined,
+          projectHash: scopeInfo.projectHash,
+          session:
+            scopeInfo.scope === "session"
+              ? { id: scopeInfo.sessionID, projectHash: scopeInfo.projectHash, title: scopeInfo.session.title || "" }
+              : undefined,
         })
         if (!result.changed) {
-          return reply(config.deviceName, "配置未变化", [`作用域：${scopeText}`, `${key}: 已经是 ${formatFieldValue(result.value)}`])
+          return reply(config.deviceName, "配置未变化", [`作用域：${scopeText}`, `${key}: 已经是 ${formatValue(result.value)}`])
         }
         await writeConfigFn(config, configPath)
         return reply(config.deviceName, "配置已更新", [
           `作用域：${scopeText}`,
-          `${key}: ${formatFieldValue(result.oldValue)} → ${formatFieldValue(result.value)}`,
+          `${key}: ${formatValue(result.oldValue)} → ${formatValue(result.value)}`,
         ])
       }
 
@@ -504,16 +577,16 @@ export function createCommandHandler({
         const result = resetConfigValue(config, {
           scope: scopeInfo.scope,
           key,
-          projectID: scopeInfo.projectID,
+          projectHash: scopeInfo.projectHash,
           sessionID: scopeInfo.sessionID,
         })
         if (!result.changed) {
-          return reply(config.deviceName, "配置未变化", [`作用域：${scopeText}`, `${key}: ${formatFieldValue(result.value)}`])
+          return reply(config.deviceName, "配置未变化", [`作用域：${scopeText}`, `${key}: ${formatValue(result.value)}`])
         }
         await writeConfigFn(config, configPath)
         return reply(config.deviceName, "配置已重置", [
           `作用域：${scopeText}`,
-          `${key}: ${formatFieldValue(result.oldValue)} → ${formatFieldValue(result.value)}`,
+          `${key}: ${formatValue(result.oldValue)} → ${formatValue(result.value)}`,
         ])
       }
     } catch (error) {
