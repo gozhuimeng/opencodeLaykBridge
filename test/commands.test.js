@@ -283,6 +283,45 @@ test("invalid operations return friendly errors", async () => {
   })
 })
 
+test("config command validation covers reset, get, and move-project edge cases", async () => {
+  const calls = []
+  await withHandler(
+    async ({ handler }) => {
+      const globalNoChange = await handler("/config reset autoApprove")
+      assert.match(globalNoChange, /配置未变化/)
+
+      const projectNoChange = await handler(`/config reset --project #${p1Hash.slice(0, 8)} autoApprove`)
+      assert.match(projectNoChange, /配置未变化/)
+
+      const getMissing = await handler("/config get")
+      assert.match(getMissing, /配置查询失败\n原因：用法：\/config get/)
+      const resetMissing = await handler("/config reset")
+      assert.match(resetMissing, /配置修改失败\n原因：用法：\/config reset/)
+      const showExtra = await handler("/config extra")
+      assert.match(showExtra, /配置查询失败\n原因：用法：\/config \[--project/)
+
+      const flags = await handler("/config move-project --project OpenCodeLarkBridge /work/Target")
+      assert.match(flags, /项目配置迁移失败\n原因：move-project 不接受 --project 或 --session/)
+      const missingArgs = await handler("/config move-project OpenCodeLarkBridge")
+      assert.match(missingArgs, /项目配置迁移失败\n原因：用法：\/config move-project/)
+      const forbidden = await handler("/config move-project OpenCodeLarkBridge /work/Target", { allowConfigChanges: false })
+      assert.match(forbidden, /项目配置迁移失败\n原因：inbound\.allowConfigChanges 已关闭/)
+
+      const unchanged = await handler(`/config move-project #${p1Hash.slice(0, 8)} ${projectDir}`)
+      assert.match(unchanged, /^\[opencode\] 项目配置未变化/)
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0].oldHash, p1Hash)
+    },
+    undefined,
+    {
+      moveProject: async (oldHash, newDirectory) => {
+        calls.push({ oldHash, newDirectory })
+        return { unchanged: true, oldHash, newHash: oldHash, newDirectory }
+      },
+    },
+  )
+})
+
 test("allowConfigChanges false rejects config mutations", async () => {
   await withHandler(async ({ handler }) => {
     const setResponse = await handler("/config set autoApprove true", { allowConfigChanges: false })

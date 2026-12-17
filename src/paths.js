@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, isAbsolute, join, resolve } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 
 const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
 const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
@@ -35,10 +35,6 @@ export function normalizeDirectory(input) {
 
 export function projectHash(directory) {
   return createHash("sha256").update(normalizeDirectory(directory), "utf8").digest("hex")
-}
-
-export function projectName(directory) {
-  return basename(normalizeDirectory(directory))
 }
 
 export function shortProjectHash(hash, length = 8) {

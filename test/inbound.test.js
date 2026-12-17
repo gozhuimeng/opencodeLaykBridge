@@ -101,6 +101,7 @@ test("inbound processor supports /whoami for bootstrap", async () => {
       assert.equal(replies.length, 1)
       assert.match(replies[0][1], /open_id：ou_user/)
       assert.match(replies[0][1], /chat_id：oc_chat/)
+      assert.match(replies[0][1], /~\/\.config\/opencode\/lark-bridge\/config\.json/)
     },
   )
 })
@@ -262,6 +263,208 @@ test("inbound processor falls back to sendText when reply fails", async () => {
     assert.equal(sent[0][0], "[opencode] fallback")
     assert.equal(sent[0][1].chatId, "oc_chat")
     assert.ok(logs.some((line) => line.includes("reply failed")))
+  })
+})
+
+test("inbound processor reports command errors and handles malformed messages", async () => {
+  await withInboundConfig(undefined, async ({ configPath }) => {
+    const replies = []
+    const logs = []
+    const larkClient = {
+      replyText: async (...args) => replies.push(args),
+      sendText: async () => {},
+      getBotOpenId: async () => "ou_bot",
+    }
+    const processor = createInboundProcessor({
+      configPath,
+      larkClient,
+      handleCommand: async () => {
+        throw new Error("handler exploded")
+      },
+      logger: { error: (line) => logs.push(line) },
+    })
+    await processor(p2pEvent("/status"))
+    assert.equal(replies.length, 1)
+    assert.match(replies[0][1], /命令执行失败\n原因：handler exploded/)
+    assert.ok(logs.some((line) => line.includes("command failed") && line.includes("handler exploded")))
+
+    const ignored = createInboundProcessor({
+      configPath,
+      larkClient,
+      handleCommand: async () => "should-not-run",
+      logger: { error: (line) => logs.push(line) },
+    })
+    await ignored(p2pEvent("/status", { message_id: "om_image", message_type: "image" }))
+    await ignored(p2pEvent("/status", { message_id: "om_bad_json", content: "not-json" }))
+    assert.equal(replies.length, 1)
+
+    await ignored({
+      sender: { sender_type: "app", sender_id: { open_id: "ou_bot" } },
+      message: {
+        message_id: "om_app",
+        chat_id: "oc_chat",
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text: "/status" }),
+      },
+    })
+    assert.equal(replies.length, 1)
+  })
+})
+
+test("inbound processor logs fallback failures and tolerates bot info lookup failures", async () => {
+  await withInboundConfig(undefined, async ({ configPath }) => {
+    const logs = []
+    const larkClient = {
+      replyText: async () => {
+        throw new Error("reply failed")
+      },
+      sendText: async () => {
+        throw new Error("send failed")
+      },
+      getBotOpenId: async () => {
+        throw new Error("bot info unavailable")
+      },
+    }
+    let handled = 0
+    const processor = createInboundProcessor({
+      configPath,
+      larkClient,
+      handleCommand: async () => {
+        handled += 1
+        return "[opencode] ok"
+      },
+      logger: { error: (line) => logs.push(line) },
+    })
+    await processor(p2pEvent("/status", { message_id: "om_fallback_fail" }))
+    await processor(
+      p2pEvent("", {
+        message_id: "om_group_fallback",
+        chat_type: "group",
+        content: JSON.stringify({ text: "@_user_1 /status" }),
+        mentions: [{ key: "@_user_1", id: "ou_user" }],
+      }),
+    )
+    assert.equal(handled, 2)
+    assert.ok(logs.some((line) => line.includes("reply failed")))
+    assert.ok(logs.some((line) => line.includes("fallback send failed") && line.includes("send failed")))
+    assert.ok(logs.some((line) => line.includes("getBotOpenId failed") && line.includes("bot info unavailable")))
+  })
+})
+
+test("inbound processor logs config read failures", async () => {
+  await withInboundConfig(undefined, async ({ configPath }) => {
+    await writeFile(configPath, "not valid json")
+    const logs = []
+    let handled = 0
+    const larkClient = createLarkMock()
+    const processor = createInboundProcessor({
+      configPath,
+      larkClient,
+      handleCommand: async () => {
+        handled += 1
+        return "should-not-run"
+      },
+      logger: { error: (line) => logs.push(line) },
+    })
+    await processor(p2pEvent("/status"))
+    assert.equal(handled, 0)
+    assert.equal(larkClient.calls.length, 0)
+    assert.ok(logs.some((line) => line.includes("inbound config read failed")))
+  })
+})
+
+test("startInbound safely skips disabled config, missing credentials, and SDK failures", async () => {
+  await withInboundConfig(
+    (config) => {
+      config.inbound.enabled = false
+    },
+    async ({ configPath }) => {
+      const stop = await startInbound({ configPath, larkClient: createLarkMock(), sdkLoader: async () => ({}) })
+      assert.equal(typeof stop, "function")
+      stop()
+    },
+  )
+  await withInboundConfig(
+    (config) => {
+      config.lark.credentialsFile = "/nonexistent/lark-credentials.json"
+    },
+    async ({ configPath }) => {
+      const logs = []
+      const stop = await startInbound({
+        configPath,
+        larkClient: createLarkMock(),
+        logger: { error: (line) => logs.push(line) },
+      })
+      assert.equal(typeof stop, "function")
+      stop()
+      assert.ok(logs.some((line) => line.includes("inbound credentials read failed")))
+    },
+  )
+  await withInboundConfig(undefined, async ({ configPath }) => {
+    const logs = []
+    const stop = await startInbound({
+      configPath,
+      larkClient: createLarkMock(),
+      sdkLoader: async () => {
+        throw new Error("sdk unavailable")
+      },
+      logger: { error: (line) => logs.push(line) },
+    })
+    assert.equal(typeof stop, "function")
+    stop()
+    assert.ok(logs.some((line) => line.includes("Lark SDK load failed") && line.includes("sdk unavailable")))
+  })
+})
+
+test("startInbound logs websocket start and close failures", async () => {
+  await withInboundConfig(undefined, async ({ configPath }) => {
+    const logs = []
+    const failingSdk = {
+      LoggerLevel: { warn: 2 },
+      WSClient: class {
+        async start() {
+          throw new Error("connect failed")
+        }
+      },
+      EventDispatcher: class {
+        register() {
+          return this
+        }
+      },
+    }
+    const stop = await startInbound({
+      configPath,
+      larkClient: createLarkMock(),
+      sdkLoader: async () => failingSdk,
+      logger: { error: (line) => logs.push(line) },
+    })
+    stop()
+    assert.ok(logs.some((line) => line.includes("Lark inbound start failed") && line.includes("connect failed")))
+
+    const closeLogs = []
+    const closeErrorSdk = {
+      LoggerLevel: { warn: 2 },
+      WSClient: class {
+        async start() {}
+        close() {
+          throw new Error("close exploded")
+        }
+      },
+      EventDispatcher: class {
+        register() {
+          return this
+        }
+      },
+    }
+    const closeStop = await startInbound({
+      configPath,
+      larkClient: createLarkMock(),
+      sdkLoader: async () => closeErrorSdk,
+      logger: { error: (line) => closeLogs.push(line) },
+    })
+    closeStop()
+    assert.ok(closeLogs.some((line) => line.includes("Lark inbound close failed") && line.includes("close exploded")))
   })
 })
 

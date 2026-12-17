@@ -3,27 +3,37 @@ import { handleOpenCodeEvent } from "./events.js"
 import { startInbound } from "./inbound.js"
 import { createLarkClient } from "./lark.js"
 
-export default Plugin.define({
-  id: "opencode-lark-bridge",
-  setup(ctx) {
+export function createPluginSetup({
+  handleEvent = handleOpenCodeEvent,
+  startInboundFn = startInbound,
+  createLarkClientFn = createLarkClient,
+  logger = console,
+} = {}) {
+  return function setup(ctx) {
     const controller = new AbortController()
-    const larkClient = createLarkClient()
+    const larkClient = createLarkClientFn()
     const directory = ctx.location?.directory
     const projectID = ctx.location?.project?.id
     let stopInbound
-    const inboundReady = startInbound({ larkClient })
+    let inboundStart
+    try {
+      inboundStart = Promise.resolve(startInboundFn({ larkClient }))
+    } catch (error) {
+      inboundStart = Promise.reject(error)
+    }
+    const inboundReady = inboundStart
       .then((stop) => {
         stopInbound = stop
       })
       .catch((error) => {
-        console.error(`[opencode-lark-bridge] inbound start failed: ${error?.message || "unknown error"}`)
+        logger?.error?.(`[opencode-lark-bridge] inbound start failed: ${error?.message || "unknown error"}`)
       })
 
     ;(async () => {
       try {
         for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
           try {
-            await handleOpenCodeEvent({
+            await handleEvent({
               event,
               ctx,
               larkClient,
@@ -31,7 +41,7 @@ export default Plugin.define({
               projectID,
             })
           } catch (error) {
-            console.error(`[opencode-lark-bridge] event handling failed: ${error?.message || "unknown error"}`)
+            logger?.error?.(`[opencode-lark-bridge] event handling failed: ${error?.message || "unknown error"}`)
           }
         }
       } catch {
@@ -43,5 +53,10 @@ export default Plugin.define({
       controller.abort()
       inboundReady.then(() => stopInbound?.()).catch(() => {})
     }
-  },
+  }
+}
+
+export default Plugin.define({
+  id: "opencode-lark-bridge",
+  setup: createPluginSetup(),
 })

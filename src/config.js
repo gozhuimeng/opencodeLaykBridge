@@ -153,7 +153,7 @@ export const CONFIG_FIELDS = {
   "inbound.enabled": {
     type: "boolean",
     default: false,
-    description: "是否启用飞书长连接接收消息/卡片回调（后续功能）。",
+    description: "是否启用飞书长连接接收消息并执行远程命令。",
     examples: ["/config set inbound.enabled true"],
     scopes: ALL_SCOPES,
   },
@@ -334,9 +334,9 @@ export async function writeConfig(config, configPath = CONFIG_PATH) {
   const normalized = normalizeConfig(config)
   const ordered = toOrderedConfig(normalized)
   const directory = dirname(configPath)
-  await mkdir(directory, { recursive: true })
-  const tempPath = join(directory, `.config.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
   try {
+    await mkdir(directory, { recursive: true })
+    const tempPath = join(directory, `.config.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
     await writeFile(tempPath, `${JSON.stringify(ordered, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
     await rename(tempPath, configPath)
   } catch (error) {

@@ -92,6 +92,72 @@ test("Lark client surfaces API errors without leaking credentials", async () => 
   })
 })
 
+test("Lark client fetches and caches bot open_id and reports failures", async () => {
+  await withCredentials(async ({ credentialsFile }) => {
+    const calls = []
+    let botInfo = { code: 0, bot: { open_id: "ou_bot" } }
+    const fetchImpl = async (url, options) => {
+      calls.push({ url, options })
+      if (url.includes("tenant_access_token")) {
+        return jsonResponse({ code: 0, tenant_access_token: "t-token", expire: 7200 })
+      }
+      if (url.endsWith("/open-apis/bot/v3/info")) {
+        return jsonResponse(botInfo)
+      }
+      return jsonResponse({ code: 1, msg: "unexpected" }, 500)
+    }
+    const client = createLarkClient({ fetchImpl })
+    const api = { apiBaseUrl: "https://open.feishu.cn", credentialsFile }
+    assert.equal(await client.getBotOpenId(api), "ou_bot")
+    assert.equal(await client.getBotOpenId(api), "ou_bot")
+    assert.equal(calls.filter((call) => call.url.endsWith("/open-apis/bot/v3/info")).length, 1)
+    const botCall = calls.find((call) => call.url.endsWith("/open-apis/bot/v3/info"))
+    assert.equal(botCall.options.headers.Authorization, "Bearer t-token")
+
+    botInfo = { code: 10003, msg: "bot info denied" }
+    const failingClient = createLarkClient({ fetchImpl })
+    await assert.rejects(() => failingClient.getBotOpenId(api), /bot info failed: bot info denied/)
+  })
+})
+
+test("Lark client surfaces HTTP and network errors without leaking credentials", async () => {
+  await withCredentials(async ({ credentialsFile }) => {
+    const api = { apiBaseUrl: "https://open.feishu.cn", credentialsFile }
+    const httpClient = createLarkClient({
+      fetchImpl: async (url) => {
+        if (url.includes("tenant_access_token")) {
+          return jsonResponse({ code: 0, tenant_access_token: "t-token", expire: 7200 })
+        }
+        return jsonResponse({ code: 230001, msg: "invalid receive_id" }, 400)
+      },
+    })
+    await assert.rejects(
+      () => httpClient.sendText("hello", api),
+      (error) => {
+        assert.ok(error instanceof LarkError)
+        assert.match(error.message, /invalid receive_id/)
+        assert.equal(error.httpStatus, 400)
+        return true
+      },
+    )
+
+    const networkClient = createLarkClient({
+      fetchImpl: async () => {
+        throw new Error("socket closed")
+      },
+    })
+    await assert.rejects(
+      () => networkClient.sendText("hello", api),
+      (error) => {
+        assert.ok(error instanceof LarkError)
+        assert.match(error.message, /Lark request failed: socket closed/)
+        assert.ok(!error.message.includes("secret"))
+        return true
+      },
+    )
+  })
+})
+
 test("Lark client rejects incomplete credentials", async () => {
   const dir = await mkdtemp(join(tmpdir(), "lark-bridge-lark-empty-"))
   try {

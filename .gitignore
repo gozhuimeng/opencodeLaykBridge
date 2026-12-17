@@ -2,6 +2,7 @@
 node_modules/
 dist/
 coverage/
+*.tgz
 
 # Local environment and secrets
 .env

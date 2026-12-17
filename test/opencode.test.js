@@ -7,6 +7,8 @@ import {
   createOpenCodeClient,
   createOpenCodeResolver,
   normalizeServiceUrl,
+  readServiceRegistration,
+  resolveServiceFile,
   OpenCodeError,
 } from "../src/opencode.js"
 
@@ -130,6 +132,66 @@ test("resolver lists sessions with project/status and sends prompt/interrupt", a
     assert.deepEqual(promptCall.body, { text: "继续" })
     const interruptCall = calls.find((call) => call.url.includes("/interrupt"))
     assert.equal(interruptCall.method, "POST")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("service registration validation, resolver fallback, and client errors are reported", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "lark-bridge-opencode-errors-"))
+  const previousStateHome = process.env.XDG_STATE_HOME
+  try {
+    process.env.XDG_STATE_HOME = join(dir, "state")
+    assert.equal(resolveServiceFile(), join(dir, "state", "opencode", "service.json"))
+
+    const missingFile = join(dir, "missing-service.json")
+    await assert.rejects(() => readServiceRegistration(missingFile), (error) => {
+      assert.ok(error instanceof OpenCodeError)
+      assert.match(error.message, /无法读取 OpenCode 服务注册信息/)
+      return true
+    })
+
+    const invalidFile = join(dir, "invalid-service.json")
+    await writeFile(invalidFile, "{ bad json")
+    await assert.rejects(() => readServiceRegistration(invalidFile), /无法读取 OpenCode 服务注册信息/)
+
+    const incompleteFile = join(dir, "incomplete-service.json")
+    await writeFile(incompleteFile, JSON.stringify({ url: "http://0.0.0.0:4999" }))
+    await assert.rejects(() => readServiceRegistration(incompleteFile), /缺少 url 或 password/)
+
+    const validFile = join(dir, "valid-service.json")
+    await writeFile(validFile, JSON.stringify({ url: "http://0.0.0.0:4999/", password: "pw" }))
+    const registration = await readServiceRegistration(validFile)
+    assert.deepEqual(registration, { url: "http://127.0.0.1:4999", password: "pw" })
+
+    const networkClient = createOpenCodeClient({
+      serviceFile: validFile,
+      fetchImpl: async () => {
+        throw new Error("connection refused")
+      },
+    })
+    await assert.rejects(() => networkClient.listProjects(), /OpenCode API request failed: connection refused/)
+
+    const httpClient = createOpenCodeClient({
+      serviceFile: validFile,
+      fetchImpl: async () => jsonResponse({ error: { message: "server boom" } }, 500),
+    })
+    await assert.rejects(() => httpClient.listProjects(), /server boom \(HTTP 500\)/)
+
+    const resolver = createOpenCodeResolver(networkClient)
+    await assert.rejects(() => resolver.resolveSession("unknown-session"), /无法获取会话列表：OpenCode API request failed/)
+  } finally {
+    if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = previousStateHome
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("resolver falls back to session list when direct ses_ lookup returns 404", async () => {
+  const { client, cleanup } = await createClient()
+  try {
+    const resolver = createOpenCodeResolver(client)
+    await assert.rejects(() => resolver.resolveSession("ses_missing"), /未知会话：ses_missing/)
   } finally {
     await cleanup()
   }

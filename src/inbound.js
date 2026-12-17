@@ -10,7 +10,6 @@ import { createProjectRegistry, createProjectResolver } from "./projects.js"
 
 const REGISTRY_SYMBOL = Symbol.for("opencode-lark-bridge.inbound.registry")
 const MAX_SEEN_MESSAGES = 2000
-const DEFAULT_DEVICE_PREFIX_FALLBACK = "[opencode]"
 
 function getRegistry() {
   if (!globalThis[REGISTRY_SYMBOL]) globalThis[REGISTRY_SYMBOL] = new Map()
@@ -116,14 +115,14 @@ export function createInboundProcessor({
 
     const senderOpenId = sender?.sender_id?.open_id
     if (/^\/whoami(?:\s|$)/i.test(text)) {
-      const prefix = devicePrefix(config.deviceName) || DEFAULT_DEVICE_PREFIX_FALLBACK
+      const prefix = devicePrefix(config.deviceName)
       const lines = [
         `${prefix} 身份信息`,
         `open_id：${senderOpenId || "(未知)"}`,
         `chat_id：${message.chat_id}`,
       ]
       if (!config.inbound.allowedOpenIds.includes(senderOpenId)) {
-        lines.push("请在 ~/.config/opencode/lark-bridge.json 的 inbound.allowedOpenIds 中添加你的 open_id。")
+        lines.push("请在 ~/.config/opencode/lark-bridge/config.json 的 inbound.allowedOpenIds 中添加你的 open_id。")
       }
       await sendReply(larkClient, message, lines.join("\n"), config, logger)
       return
@@ -134,7 +133,7 @@ export function createInboundProcessor({
       Boolean(senderOpenId) &&
       config.inbound.allowedOpenIds.includes(senderOpenId)
     if (!allowedUser) {
-      const prefix = devicePrefix(config.deviceName) || DEFAULT_DEVICE_PREFIX_FALLBACK
+      const prefix = devicePrefix(config.deviceName)
       await sendReply(larkClient, message, `${prefix} 无权限执行该操作`, config, logger)
       return
     }
@@ -151,27 +150,6 @@ export function createInboundProcessor({
     }
     if (!response) return
     await sendReply(larkClient, message, response, config, logger)
-  }
-}
-
-async function loadLarkSdk(sdkLoader) {
-  if (sdkLoader) return sdkLoader()
-  try {
-    return await import("@larksuiteoapi/node-sdk")
-  } catch (firstError) {
-    const candidates = [
-      new URL("../node_modules/@larksuiteoapi/node-sdk/lib/index.js", import.meta.url).href,
-      new URL("../../@larksuiteoapi/node-sdk/lib/index.js", import.meta.url).href,
-    ]
-    let lastError = firstError
-    for (const candidate of candidates) {
-      try {
-        return await import(candidate)
-      } catch (error) {
-        lastError = error
-      }
-    }
-    throw lastError
   }
 }
 

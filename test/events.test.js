@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createDefaultConfig, writeConfig } from "../src/config.js"
@@ -354,6 +354,114 @@ test("sessions with a legacy projectID are still handled by matching directory",
       projectID: "p1",
     })
     assert.deepEqual(replies, [{ sessionID: "ses_test", requestID: "per_legacy", decision: "once" }])
+  })
+})
+
+test("permission auto-approve failure and malformed events are handled safely", async () => {
+  await withConfig(
+    (config) => {
+      config.notify.permission = true
+    },
+    async (configPath) => {
+      const sent = []
+      const logs = []
+      const { ctx: baseCtx } = createContext()
+      const ctx = {
+        ...baseCtx,
+        permission: {
+          reply: async () => {
+            throw new Error("reply rejected")
+          },
+        },
+      }
+      const larkClient = { sendText: async (text) => sent.push(text) }
+      await handleOpenCodeEvent({
+        event: { type: "permission.asked", data: { id: "per_fail", sessionID: session.id, action: "shell", resources: [] } },
+        ctx,
+        larkClient,
+        configPath,
+        directory: "/work/project-one",
+        projectID: "p1",
+        logger: { error: (line) => logs.push(line) },
+      })
+      assert.equal(sent.length, 1)
+      assert.match(sent[0], /^\[opencode@laptop\] 需要权限 · shell\n/)
+      assert.ok(logs.some((line) => line.includes("auto-approve failed") && line.includes("reply rejected")))
+
+      await handleOpenCodeEvent({ event: undefined, ctx, larkClient, configPath, directory: "/work/project-one" })
+      await handleOpenCodeEvent({ event: { type: "session.idle", data: { sessionID: session.id } }, ctx, larkClient, configPath, directory: "/work/project-one" })
+      assert.equal(sent.length, 1)
+    },
+  )
+})
+
+test("event handling logs config read failures and respects lark.enabled", async () => {
+  await withConfig(undefined, async (configPath) => {
+    const logs = []
+    const sent = []
+    const { ctx } = createContext()
+    const larkClient = { sendText: async (text) => sent.push(text) }
+    await writeFile(configPath, "{ bad json")
+    await handleOpenCodeEvent({
+      event: { type: "permission.asked", data: { id: "per_bad", sessionID: session.id, action: "shell", resources: [] } },
+      ctx,
+      larkClient,
+      configPath,
+      directory: "/work/project-one",
+      logger: { error: (line) => logs.push(line) },
+    })
+    await handleOpenCodeEvent({
+      event: { type: "session.execution.succeeded", data: { sessionID: session.id } },
+      ctx,
+      larkClient,
+      configPath,
+      directory: "/work/project-one",
+      logger: { error: (line) => logs.push(line) },
+    })
+    assert.equal(sent.length, 0)
+    assert.equal(logs.filter((line) => line.includes("无法读取配置文件")).length, 2)
+  })
+
+  await withConfig(
+    (config) => {
+      config.lark.enabled = false
+    },
+    async (configPath) => {
+      const sent = []
+      const { ctx } = createContext()
+      const larkClient = { sendText: async (text) => sent.push(text) }
+      await handleOpenCodeEvent({
+        event: { type: "session.execution.succeeded", data: { sessionID: session.id } },
+        ctx,
+        larkClient,
+        configPath,
+        directory: "/work/project-one",
+      })
+      assert.equal(sent.length, 0)
+    },
+  )
+})
+
+test("session failure falls back from string errors to error type", async () => {
+  await withConfig(undefined, async (configPath) => {
+    const sent = []
+    const { ctx } = createContext()
+    const larkClient = { sendText: async (text) => sent.push(text) }
+    const send = (error) =>
+      handleOpenCodeEvent({
+        event: { type: "session.execution.failed", data: { sessionID: session.id, error } },
+        ctx,
+        larkClient,
+        configPath,
+        directory: "/work/project-one",
+      })
+    await send("string failure")
+    await send({ type: "provider_error" })
+    await send({})
+    assert.equal(sent.length, 3)
+    assert.match(sent[0], /错误：string failure/)
+    assert.match(sent[1], /错误：provider_error/)
+    assert.match(sent[2], /错误：unknown error/)
   })
 })
 

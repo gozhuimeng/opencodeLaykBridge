@@ -1,83 +1,45 @@
 # OpenCodeLarkBridge
 
-OpenCode 服务端插件：把任务通知和权限请求发送到飞书（Lark）应用机器人，支持自动审批、飞书命令和项目级/会话级配置覆盖。
+OpenCode 服务端插件：将 OpenCode 的任务、压缩与权限事件推送到飞书（Lark）应用机器人，并支持在飞书中远程查看状态、管理会话和调整配置。
 
 ## 功能
 
-- 飞书应用机器人通知：任务完成、任务失败、任务中断、会话压缩开始/完成/失败、权限请求
-- `autoApprove`：对 `permission.asked` 自动回复 `decision: "once"`（不绕过显式 `deny`，不保存持久化 allow 规则）
-- `notify.autoApproved`：单独控制自动批准权限时的审计通知
-- 压缩/中断通知独立开关：`notify.compactionStarted`、`notify.compactionEnded`、`notify.compactionFailed`、`notify.interrupted`
-- `deviceName` 可空：为空或未配置时视为单设备，通知前缀为 `[opencode]`；配置后显示 `[opencode@设备名]`
-- 飞书长连接入站命令：`/config`、`/sessions`、`/use`、`/prompt`、`/stop`、`/status`、`/whoami`
-- 配置支持 **全局 / 项目 / 会话** 三级覆盖
-- 项目以**规范化目录路径的 SHA-256 hash** 为键，不依赖 OpenCode `projectID`（`projectID` 在 `git init`、根提交变化、重复注册时会变化或重复）
-- 独立项目登记表记录 hash ↔ 目录、名称及重命名/移动历史
+- **任务与事件通知**：任务完成、任务失败、任务中断以及会话压缩开始/完成/失败时，向飞书发送通知。
+- **权限请求处理**：收到权限请求时可按配置自动批准（等同于“本次允许”；配置中显示使用 `deny` 的拒绝项会保持拒绝），并可按需发送通知。
+- **飞书远程控制**：在飞书单聊或群聊中查看状态、列出会话、选择当前会话、发送指令、中断任务，以及查看和修改配置；群聊中默认需要 @机器人。
+- **灵活配置**：支持全局、项目和会话级配置覆盖，可为不同项目或会话单独调整通知、自动审批和设备标识等选项。
+- **多设备区分**：可为不同 OpenCode 实例设置设备名，在通知前缀中区分来源设备。
 
-## 文件位置
+## 快速开始
 
-```text
-~/.config/opencode/lark-bridge/config.json          # 插件配置
-~/.local/share/opencode/lark-bridge/projects.json   # 项目 hash/目录/历史记录
-~/.config/opencode/secrets/lark-opencode.json       # 飞书凭据
-```
+环境要求：OpenCode `>=2.0.20 <3.0.0`，Node.js `>=20`。
 
-- 旧的 `~/.config/opencode/lark-bridge.json` 仍会在新配置不存在时兼容读取。
-- 项目登记与历史位于 `XDG_DATA_HOME`（默认 `~/.local/share`）下的专用目录，不在 cache 中，避免被清理。
+按以下顺序完成飞书应用准备和插件配置。
 
-## 安装
-
-本地开发时先安装依赖并构建打包产物（`dist/index.js`，包含飞书 SDK）：
-
-```bash
-npm install
-npm run build
-```
-
-在 `~/.config/opencode/opencode.json` 中加载项目目录：
-
-```json
-{
-  "plugins": [
-    "/path/to/OpenCodeLarkBridge"
-  ]
-}
-```
-
-`dist/` 不提交到 Git；发布 npm 时 `prepack` 会自动执行构建。发布后也可以使用包名：
-
-```json
-{
-  "plugins": ["opencode-lark-bridge"]
-}
-```
-
-## 飞书应用准备
+### 1. 准备飞书应用
 
 1. 在 [飞书开放平台](https://open.feishu.cn/app) 创建**企业自建应用**（个人免费租户即可）。
-2. 添加应用能力：**机器人**。
-3. 权限管理中申请：
-   - `im:message:send_as_bot`（以应用身份发消息）
-   - `im:chat:readonly`（获取机器人所在群列表，取得 `chat_id`）
-   - 需要飞书命令控制时：`im:message.p2p_msg:readonly`（单聊消息）、`im:message.group_at_msg:readonly`（群内 @机器人 消息）
-4. 创建版本并发布应用。
-5. 将应用机器人添加到目标群（可以只有自己）。
-6. 取得群的 `chat_id`（`oc_...`）：飞书客户端 7.60+ 可在群设置查看，或调用 `GET /open-apis/im/v1/chats`。
+2. 在应用能力中添加 **机器人**。
+3. 在 **权限管理** 中申请：
+   - 基础通知：`im:message:send_as_bot`（以应用身份发消息）、`im:chat:readonly`（获取群列表并取得 `chat_id`）
+   - 飞书命令（可选）：`im:message.p2p_msg:readonly`（接收单聊消息）、`im:message.group_at_msg:readonly`（接收群内 @机器人 消息）
+4. 在 **应用发布 → 版本管理与发布** 中创建版本并发布，确认你的账号位于应用**可用范围**内，否则机器人无法向你发送消息。
+5. 将机器人添加到接收通知的群聊（可以只有你自己），取得群 `chat_id`（`oc_...`）：飞书客户端 7.60+ 可在群设置查看，或调用 `GET /open-apis/im/v1/chats`。
+6. 可选：启用飞书远程控制时，在开发者后台进入 **事件与回调 → 事件配置**，订阅方式选择 **使用长连接接收事件**，保存后添加事件 **接收消息 v2.0**（`im.message.receive_v1`），再创建版本并发布。
 
-### 启用飞书入站命令（长连接）
+### 2. 安装插件
 
-1. 配置 `inbound.enabled: true` 并保持 OpenCode 运行。
-2. 开发者后台 → **事件与回调** → **事件配置** → 订阅方式选择 **使用长连接接收事件** → 保存。
-3. 添加事件：**接收消息 v2.0**（`im.message.receive_v1`）。
-4. 创建版本并发布。
-5. 在飞书给机器人发送 `/whoami`，将返回的 `open_id` 填入 `inbound.allowedOpenIds`。
-6. 群聊中默认需要 @机器人 才会响应。
+在 `~/.config/opencode/opencode.json` 的 `plugins` 中加入插件包名：
 
-## 配置
+```json
+{
+  "plugins": ["@zephyr.m/opencode-lark-bridge"]
+}
+```
 
-### 1. 飞书凭据
+### 3. 配置飞书凭据
 
-`~/.config/opencode/secrets/lark-opencode.json`（目录 `700`，文件 `600`）：
+创建 `~/.config/opencode/secrets/lark-opencode.json`：
 
 ```json
 {
@@ -87,11 +49,11 @@ npm run build
 }
 ```
 
-不要提交到 Git 或发送到聊天中。
+`app_id` 和 `app_secret` 分别是应用的个人身份及密钥，要注意避免泄漏。
 
-### 2. 插件配置
+### 4. 配置插件
 
-`~/.config/opencode/lark-bridge/config.json`（示例见 `lark-bridge.example.json`）：
+创建 `~/.config/opencode/lark-bridge/config.json`（完整示例见 [`lark-bridge.example.json`](./lark-bridge.example.json)）：
 
 ```json
 {
@@ -124,81 +86,60 @@ npm run build
 }
 ```
 
-| 字段 | 默认 | 说明 |
+启用飞书命令时，将 `inbound.enabled` 设为 `true`，并在飞书向机器人发送 `/whoami` 获取你的 `open_id`，填入 `inbound.allowedOpenIds`。配置完成后重启或重新加载 OpenCode 插件即可生效。
+
+## 配置参考
+
+### 配置项
+
+| 字段 | 默认值 | 说明 |
 |---|---|---|
 | `configVersion` | `2` | 配置格式版本 |
-| `deviceName` | `""` | 为空时不加设备名前缀 |
-| `autoApprove` | `false` | 自动批准 `permission.asked` |
+| `deviceName` | `""` | 设备名称；为空时通知前缀为 `[opencode]`，配置后为 `[opencode@设备名]` |
+| `autoApprove` | `false` | 自动批准权限请求（仅本次） |
 | `notify.permission` | `false` | 未自动批准、等待人工处理的权限请求通知 |
-| `notify.autoApproved` | `false` | 自动批准权限时的通知开关 |
+| `notify.autoApproved` | `false` | 自动批准权限时的通知 |
 | `notify.completion` | `true` | 任务完成通知 |
 | `notify.failure` | `true` | 任务失败通知 |
 | `notify.compactionStarted` | `false` | 会话压缩开始通知（自动/手动） |
-| `notify.compactionEnded` | `false` | 会话压缩完成通知（含模型、摘要、用量） |
-| `notify.compactionFailed` | `true` | 会话压缩失败通知（含错误原因） |
-| `notify.interrupted` | `false` | 任务中断通知（`/stop`、服务关闭、被新请求取代、长时间无活动） |
-| `lark.enabled` | `true` | 飞书通道开关 |
-| `lark.apiBaseUrl` | `https://open.feishu.cn` | 国际版可改为 `https://open.larksuite.com` |
-| `lark.credentialsFile` | 见上 | 凭据文件路径 |
-| `inbound.*` | 见上 | 飞书入站命令与白名单 |
+| `notify.compactionEnded` | `false` | 会话压缩完成通知（含模型、摘要、用量等） |
+| `notify.compactionFailed` | `true` | 会话压缩失败通知 |
+| `notify.interrupted` | `false` | 任务中断通知 |
+| `lark.enabled` | `true` | 飞书出站通知总开关 |
+| `lark.apiBaseUrl` | `https://open.feishu.cn` | 飞书 API 地址；国际版 Lark 使用 `https://open.larksuite.com` |
+| `lark.credentialsFile` | `~/.config/opencode/secrets/lark-opencode.json` | 飞书凭据文件路径 |
+| `inbound.enabled` | `false` | 是否启用飞书长连接接收消息并执行远程命令 |
+| `inbound.allowedOpenIds` | `[]` | 允许操作的用户 `open_id`；为空时拒绝所有命令（`/whoami` 可用于获取身份） |
+| `inbound.allowedChatIds` | `[]` | 允许操作的聊天 `chat_id`；为空时不限制聊天 |
+| `inbound.allowConfigChanges` | `true` | 是否允许通过飞书修改配置 |
 
-### 3. 配置键大小写
+### 配置作用域
 
-配置键输入大小写不敏感，命令行和帮助查询都会归一化为原始驼峰命名：
+配置按以下优先级生效：**全局 → 项目 → 会话**。未配置的项自动继承上一级。
 
-```text
-/config get NOTIFY.AUTOAPPROVED
-/config set autoapprove true
-/config describe DEVICENAME
-```
+- 不指定作用域时操作全局配置；
+- 命令中使用 `--project <项目引用>` 操作项目级配置；
+- 命令中使用 `--session <会话引用>` 操作会话级配置。
 
-内部配置、写回 JSON 和提示输出始终使用原始驼峰键名：
+`/config set` 写入指定作用域的覆盖值；`/config reset` 对全局恢复默认值，对项目或会话删除对应覆盖并回退到上一级。
 
-```text
-notify.autoApproved
-autoApprove
-deviceName
-```
+配置键输入大小写不敏感，例如 `NOTIFY.AUTOAPPROVED`、`notify.autoapproved` 都会归一化为 `notify.autoApproved`，内部存储、写回文件和命令输出始终使用标准驼峰键名；布尔值支持 `true/false/on/off/1/0` 等写法。
 
-布尔值同样大小写不敏感（`TRUE`、`On` 等）；字符串/路径等配置值保留原始大小写。
+### 项目目录与配置迁移
 
-### 4. 项目 hash 与级别
+项目级配置按项目目录区分，同一目录始终对应同一个项目；Git worktree 与主仓库目录会被视为不同项目。每个项目会生成一个短 ID，在命令中写作 `#a3f9c2d1`。
 
-项目键由目录路径计算：
+如果移动或重命名了项目目录，请先自行完成目录移动，再执行：
 
 ```text
-projectDirectory = realpath(项目目录)
-projectHash      = SHA-256(projectDirectory)
-短引用            = "#" + hash 前 8 位
+/config move-project #旧项目短ID /新目录
 ```
 
-- 配置 `projects` 直接以完整 hash 为 key；
-- 项目登记表 `projects.json` 维护 hash ↔ 当前目录、名称、创建/更新时间、历史；
-- 会话配置以 `sessionID` 为 key，元数据保存 `projectHash`；
-- 同一目录即使出现多个 OpenCode `projectID` 也只有一个 hash；
-- Git worktree 目录与主仓库目录是不同路径，因此各自是独立项目；
-- 全局 → 项目 → 会话按配置项深度合并。
-
-项目登记示例：
-
-```json
-{
-  "schemaVersion": 1,
-  "projects": {
-    "a3f9c2d1...完整64位hash": {
-      "directory": "/home/zephyr/Projects/Agent/AgentTool/OpenCodeLarkBridge",
-      "name": "OpenCodeLarkBridge",
-      "createdAt": "2026-12-17T01:20:00.000Z",
-      "updatedAt": "2026-12-17T05:30:00.000Z",
-      "history": []
-    }
-  }
-}
-```
+该命令只更新插件配置和项目登记记录，并追加迁移历史，不会移动文件、修改 OpenCode 数据或 Git 配置。目标目录已有项目记录或项目级配置时不会覆盖。
 
 ## 飞书命令
 
-所有命令响应默认引用原消息回复。
+命令响应默认引用原消息回复；引用回复失败时会降级为向原聊天发送普通消息。
 
 ```text
 /help
@@ -211,46 +152,45 @@ projectHash      = SHA-256(projectDirectory)
 /stop [<会话引用>]
 /config [--project <项目引用> | --session <会话引用>]
 /config get [--project ... | --session ...] <key>
-/config help [配置分组]
+/config help [配置分组或前缀]
 /config describe <key>
 /config set [--project ... | --session ...] <key> <value>
 /config reset [--project ... | --session ...] <key>
 /config move-project <旧项目引用> <新目录>
 ```
 
-配置项发现：
+配置查询与帮助：
 
-- `/config help`：列出顶层配置项与 `notify`、`lark`、`inbound` 分组；
-- `/config help notify`：列出 `notify.*` 下所有配置项、类型、默认值、当前全局值；
-- `/config help notify.auto`：按前缀匹配配置项；
-- `/config help notify.autoApproved` 或 `/config describe notify.autoApproved`：查看单个配置项详细说明与示例；
+- `/config help` 列出顶层配置项及 `notify`、`lark`、`inbound` 分组；
+- `/config help notify` 列出该分组下所有配置项、类型、默认值和当前全局值；
+- `/config help notify.auto` 按前缀匹配配置项；
+- `/config help <完整键>` 或 `/config describe <完整键>` 查看单项详细说明与示例。
+
+常用示例：
+
+```text
+/config
+/config --project #a3f9c2d1
+/config get notify.completion
+/config get --session ses_xxx notify.completion
+/config set --project #a3f9c2d1 autoApprove true
+/config set --session ses_xxx notify.interrupted true
+/config reset --session ses_xxx notify.interrupted
+```
 
 项目引用支持：
 
-- hash 短引用：`#a3f9c2d1`（至少 4 位十六进制，只查项目登记表）
-- 完整目录路径或 `~` 路径
-- 目录 basename（重名时需要改用路径或 hash）
+- 项目短 ID：`#a3f9c2d1`（至少 4 位十六进制）；
+- 8-64 位完整 hash 前缀（可省略 `#`）；
+- 完整目录路径或 `~` 路径；
+- 项目登记名称或目录名（重名时请改用路径或短 ID）；
+- 兼容通过 OpenCode API 解析的原有项目引用。
 
-会话引用支持完整 `sessionID`、唯一片段或 `/sessions` 显示的短引用。
-
-### 重命名 / 移动项目目录
-
-插件不执行文件操作。请先自行完成实际目录移动/重命名，然后：
-
-```text
-/config move-project #旧hash /新目录
-```
-
-命令只修改：
-
-- `config.json`：把旧 hash 的项目级 overrides 迁到新 hash，更新 sessions 的 `projectHash`
-- `projects.json`：把旧 hash 条目移到新 hash，追加 `history` 记录（旧/新 hash、旧/新目录、旧/新名称、变更时间），删除旧条目
-
-不会移动任何文件，不修改 OpenCode 数据库，不修改 Git 配置。目标目录已有项目记录或项目级配置时会拒绝覆盖。
+会话引用支持完整 `sessionID`、唯一片段，或 `/sessions` 中显示的短引用。
 
 ## 通知格式
 
-设备前缀：`[opencode]` 或 `[opencode@设备名]`。
+通知前缀：`deviceName` 未配置时显示 `[opencode]`，配置后显示 `[opencode@设备名]`。通知仅在 `lark.enabled: true` 时发送；过长内容会截断（最多 800 字符）。
 
 任务完成：
 
@@ -261,7 +201,17 @@ projectHash      = SHA-256(projectDirectory)
 ID：ses_xxx
 ```
 
-权限通知（`notify.autoApproved` 开启时）：
+任务失败：
+
+```text
+[opencode@laptop] 任务失败
+会话：修复飞书通知
+项目：OpenCodeLarkBridge
+错误：Account authentication is unavailable
+ID：ses_xxx
+```
+
+自动批准权限时：
 
 ```text
 [opencode@laptop] 已自动批准权限 · shell
@@ -271,7 +221,20 @@ ID：ses_xxx
 ID：ses_xxx
 ```
 
-会话压缩（`notify.compactionEnded` 开启时）：
+等待人工处理权限时：
+
+```text
+[opencode@laptop] 需要权限 · edit
+会话：修复飞书通知
+项目：OpenCodeLarkBridge
+资源：/home/user/README.md
+ID：ses_xxx
+```
+
+- 自动批准权限的审计通知由 `notify.autoApproved` 控制；
+- 等待人工处理的权限请求通知由 `notify.permission` 控制。
+
+会话压缩与任务中断：
 
 ```text
 [opencode@laptop] 会话压缩完成 · 自动
@@ -284,12 +247,6 @@ ID：ses_xxx
 ID：ses_xxx
 ```
 
-- 压缩方式为 `自动` 或 `手动`；摘要过长会截断，换行会合并为空格。
-- 压缩失败通知标题为 `会话压缩失败 · 自动/手动`，并显示 `错误：...`。
-- 压缩开始通知标题为 `会话压缩开始 · 自动/手动`。
-
-任务中断（`notify.interrupted` 开启时）：
-
 ```text
 [opencode@laptop] 任务中断 · 用户
 会话：修复飞书通知
@@ -297,9 +254,20 @@ ID：ses_xxx
 ID：ses_xxx
 ```
 
-中断原因对应：`user` → 用户、`shutdown` → 服务关闭、`superseded` → 被新请求取代、`inactivity` → 长时间无活动。
+- 压缩方式显示为 `自动` 或 `手动`；缺失的模型、用量、费用字段不会显示；摘要会合并换行并截断。
+- 压缩开始和失败通知的标题分别为 `会话压缩开始 · 自动/手动`、`会话压缩失败 · 自动/手动`。
+- 中断原因对应：`user` → 用户、`shutdown` → 服务关闭、`superseded` → 被新请求取代、`inactivity` → 长时间无活动。
+- 子会话的任务、压缩和中断事件不会发送通知。
 
-会话标题在第二行，项目在第三行，`sessionID` 放在最后。
+## 文件位置
+
+| 文件 | 用途 |
+|---|---|
+| `~/.config/opencode/lark-bridge/config.json` | 插件配置 |
+| `~/.local/share/opencode/lark-bridge/projects.json` | 项目登记与迁移历史（自动维护） |
+| `~/.config/opencode/secrets/lark-opencode.json` | 飞书应用凭据 |
+
+旧版 `~/.config/opencode/lark-bridge.json` 在新版配置不存在时仍会兼容读取。
 
 ## 开发
 
@@ -309,11 +277,13 @@ npm run build
 npm test
 ```
 
+本地源码调试时，将项目目录路径填入 `~/.config/opencode/opencode.json` 的 `plugins` 数组即可。
+
 ## 安全
 
-- 仓库只包含代码和示例配置，不包含任何密钥。
-- 凭据文件位于仓库外，`.gitignore` 已排除常见密钥和环境文件。
-- 不通过配置或日志输出 `app_secret`、`tenant_access_token`。
+- 凭据文件位于仓库之外；`app_id` 和 `app_secret` 要注意避免泄漏，不要提交到 Git、写入日志或发送到聊天中。
+- 插件不会通过配置命令或通知消息输出 `app_secret`、`tenant_access_token`。
+- 飞书入站命令默认受 `inbound.allowedOpenIds` 与 `inbound.allowedChatIds` 限制。
 
 ## 许可证
 

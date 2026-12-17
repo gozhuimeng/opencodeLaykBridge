@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, mkdir, rm, rename } from "node:fs/promises"
+import { mkdtemp, mkdir, rm, rename, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createCommandHandler } from "../src/commands.js"
@@ -11,6 +11,7 @@ import {
   createProjectRegistry,
   createProjectResolver,
   readProjectsRegistry,
+  writeProjectsRegistry,
 } from "../src/projects.js"
 
 
@@ -198,6 +199,130 @@ test("move-project command updates config keys and session metadata without movi
     assert.equal(registryState.projects[oldHash], undefined)
     assert.equal(registryState.projects[newHash].history.length, 1)
     assert.equal(registryState.projects[newHash].directory, newDir)
+  })
+})
+
+test("project registry validates malformed files, hash conflicts, ambiguous prefixes, and write errors", async () => {
+  await withTempDir(async (dir) => {
+    const badPath = join(dir, "bad-projects.json")
+    await writeFile(badPath, "{ bad json")
+    await assert.rejects(() => readProjectsRegistry(badPath), (error) => {
+      assert.ok(error instanceof ProjectError)
+      assert.match(error.message, /无法读取项目登记文件/)
+      return true
+    })
+
+    const dirA = join(dir, "ProjectA")
+    await mkdir(dirA)
+    const conflictPath = join(dir, "conflict-projects.json")
+    await writeFile(
+      conflictPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        projects: {
+          [projectHash(dirA)]: { directory: join(dir, "Other"), name: "Other", createdAt: "", updatedAt: "", history: [] },
+        },
+      }),
+    )
+    const conflictRegistry = createProjectRegistry({ projectsPath: conflictPath })
+    await assert.rejects(() => conflictRegistry.ensure(dirA), /项目 hash 冲突/)
+
+    const ambiguousPath = join(dir, "ambiguous-projects.json")
+    await writeFile(
+      ambiguousPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        projects: {
+          abcd1111: { directory: join(dir, "One"), name: "One", createdAt: "", updatedAt: "", history: [] },
+          abcd2222: { directory: join(dir, "Two"), name: "Two", createdAt: "", updatedAt: "", history: [] },
+        },
+      }),
+    )
+    const ambiguousRegistry = createProjectRegistry({ projectsPath: ambiguousPath })
+    await assert.rejects(() => ambiguousRegistry.lookupHashPrefix("#abcd"), /匹配到多个项目/)
+
+    const blockingFile = join(dir, "blocking")
+    await writeFile(blockingFile, "not a directory")
+    await assert.rejects(
+      () => writeProjectsRegistry({ schemaVersion: 1, projects: {} }, join(blockingFile, "projects.json")),
+      /无法写入项目登记文件/,
+    )
+  })
+})
+
+test("project registry handles unchanged moves and lookup edge cases", async () => {
+  await withTempDir(async (dir) => {
+    const projectDir = join(dir, "ProjectA")
+    await mkdir(projectDir)
+    const projectsPath = join(dir, "projects.json")
+    const registry = createProjectRegistry({ projectsPath })
+    const ensured = await registry.ensure(projectDir)
+
+    const unchanged = await registry.moveProject(ensured.hash, projectDir)
+    assert.equal(unchanged.unchanged, true)
+    assert.equal(unchanged.newHash, ensured.hash)
+
+    const filePath = join(dir, "file.txt")
+    await writeFile(filePath, "x")
+    await assert.rejects(() => registry.moveProject(ensured.hash, filePath), /目标路径不是目录/)
+    await assert.rejects(() => registry.moveProject("a".repeat(64), projectDir), /未找到旧项目记录/)
+
+    const fallbackPath = join(dir, "fallback-projects.json")
+    const fakeHash = "deadbeef".repeat(8)
+    await writeFile(
+      fallbackPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        projects: {
+          [fakeHash]: { directory: projectDir, name: "LegacyName", createdAt: "", updatedAt: "", history: [] },
+        },
+      }),
+    )
+    const fallbackRegistry = createProjectRegistry({ projectsPath: fallbackPath })
+    const found = await fallbackRegistry.findByDirectory(projectDir)
+    assert.equal(found.hash, fakeHash)
+    assert.equal((await fallbackRegistry.list()).length, 1)
+  })
+})
+
+test("project resolver reports invalid references and missing sessions clearly", async () => {
+  await withTempDir(async (dir) => {
+    assert.throws(() => createProjectResolver(), /requires registry/)
+    const projectsPath = join(dir, "projects.json")
+    const registry = createProjectRegistry({ projectsPath })
+    const dirOne = join(dir, "One", "Web")
+    const dirTwo = join(dir, "Two", "Web")
+    await mkdir(dirOne, { recursive: true })
+    await mkdir(dirTwo, { recursive: true })
+    await registry.ensure(dirOne)
+    await registry.ensure(dirTwo)
+    const filePath = join(dir, "not-a-dir")
+    await writeFile(filePath, "x")
+
+    const resolver = createProjectResolver({ registry, opencodeResolver: {} })
+    await assert.rejects(() => resolver.resolveProject(""), /项目引用不能为空/)
+    await assert.rejects(() => resolver.resolveProject(filePath), /项目路径不是目录/)
+    await assert.rejects(() => resolver.resolveProject(join(dir, "Missing")), /项目目录不存在/)
+    await assert.rejects(() => resolver.resolveProject("Web"), /匹配到多个项目/)
+    await assert.rejects(() => resolver.resolveProject("UnknownName"), /未知项目：UnknownName/)
+    await assert.rejects(() => resolver.resolveSession("ses_missing"), /会话解析器不可用/)
+
+    const missingDirectoryResolver = createProjectResolver({
+      registry,
+      opencodeResolver: { resolveSession: async () => ({ id: "ses_no_dir", title: "No Dir" }) },
+    })
+    await assert.rejects(() => missingDirectoryResolver.resolveSession("ses_no_dir"), /无法确定会话目录/)
+
+    const fallbackResolver = createProjectResolver({
+      registry,
+      opencodeResolver: {
+        resolveProject: async () => ({ directory: dirOne }),
+        resolveSession: async () => ({ id: "ses_ok", directory: dirTwo }),
+      },
+    })
+    const resolvedSession = await fallbackResolver.resolveSession("ses_ok")
+    assert.equal(resolvedSession.project.directory, dirTwo)
+    assert.equal(resolvedSession.projectHash, projectHash(dirTwo))
   })
 })
 

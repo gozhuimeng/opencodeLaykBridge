@@ -174,6 +174,56 @@ test("renderNotification formats interrupted reasons", () => {
   assert.match(renderNotification(shutdown), /^\[opencode\] 任务中断 · 服务关闭\n/)
 })
 
+test("renderNotification handles optional fields and unknown types safely", () => {
+  const minimal = renderNotification(
+    createNotification({
+      type: "session.compaction.ended",
+      session: { id: "ses_min", title: "  ", project: "", directory: "" },
+      data: { summary: "  \n ", model: { id: "m", providerID: "p", variant: "fast" }, cost: 0, tokens: {} },
+    }),
+  )
+  assert.equal(
+    minimal,
+    [
+      "[opencode] 会话压缩完成",
+      "会话：(未命名会话)",
+      "项目：(未知项目)",
+      "模型：p/m (fast)",
+      "费用：$0",
+      "ID：ses_min",
+    ].join("\n"),
+  )
+
+  const failed = renderNotification(
+    createNotification({
+      type: "session.compaction.failed",
+      session: { id: "ses_fail" },
+      data: {},
+    }),
+  )
+  assert.equal(
+    failed,
+    [
+      "[opencode] 会话压缩失败",
+      "会话：(未命名会话)",
+      "项目：(未知项目)",
+      "错误：unknown error",
+      "ID：ses_fail",
+    ].join("\n"),
+  )
+
+  const unknown = renderNotification({ type: "something.else", device: {}, session: {}, data: {} })
+  assert.equal(
+    unknown,
+    ["[opencode] 通知", "会话：(未命名会话)", "项目：(未知项目)", "ID：(unknown)"].join("\n"),
+  )
+
+  const interruptedUnknown = renderNotification(
+    createNotification({ type: "session.interrupted", session: { id: "ses_i" }, data: { reason: "custom-reason" } }),
+  )
+  assert.match(interruptedUnknown, /^\[opencode\] 任务中断 · custom-reason\n/)
+})
+
 test("truncateText limits long values", () => {
   const value = "a".repeat(1000)
   const truncated = truncateText(value, 100)

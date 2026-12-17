@@ -1,5 +1,5 @@
 {
-  "name": "opencode-lark-bridge",
+  "name": "@zephyr.m/opencode-lark-bridge",
   "version": "0.1.0",
   "description": "OpenCode server plugin that sends session notifications to a Lark/Feishu app bot and can auto-approve permission requests",
   "type": "module",

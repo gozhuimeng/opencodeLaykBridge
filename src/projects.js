@@ -77,9 +77,9 @@ export async function writeProjectsRegistry(registry, projectsPath = PROJECTS_PA
     ),
   }
   const directory = dirname(projectsPath)
-  await mkdir(directory, { recursive: true })
-  const tempPath = join(directory, `.projects.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
   try {
+    await mkdir(directory, { recursive: true })
+    const tempPath = join(directory, `.projects.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
     await writeFile(tempPath, `${JSON.stringify(ordered, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
     await rename(tempPath, projectsPath)
   } catch (error) {

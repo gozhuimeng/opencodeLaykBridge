@@ -248,6 +248,49 @@ test("compaction and interruption notification keys are case-insensitive and nor
   assert.equal(Object.prototype.hasOwnProperty.call(config.notify, "compactionEnded"), true)
 })
 
+test("config validation and reset edge cases", async () => {
+  const defaults = normalizeConfig(null)
+  assert.equal(defaults.configVersion, 2)
+  assert.equal(defaults.notify.compactionFailed, true)
+  const malformed = normalizeConfig({ notify: "bad", lark: null, inbound: [], projects: { bad: null }, sessions: { s1: null } })
+  assert.equal(malformed.notify.completion, true)
+  assert.deepEqual(malformed.projects, {})
+  assert.deepEqual(malformed.sessions, {})
+
+  assert.equal(parseConfigValue("deviceName", ""), "")
+  assert.throws(() => parseConfigValue("deviceName", "x".repeat(65)), /最长 64/)
+  assert.throws(() => parseConfigValue("deviceName", "a\nb"), /控制字符/)
+  assert.throws(() => parseConfigValue("lark.apiBaseUrl", "ftp://example.com"), /无效的 URL/)
+  assert.throws(() => parseConfigValue("lark.credentialsFile", '""'), /不能为空/)
+  assert.deepEqual(parseConfigValue("inbound.allowedChatIds", '["oc_1", "oc_2", "oc_1"]'), ["oc_1", "oc_2"])
+  assert.throws(() => parseConfigValue("inbound.allowedChatIds", "[1]"), /无效的字符串数组/)
+  assert.throws(() => parseConfigValue("inbound.allowedChatIds", "[bad"), /无效的字符串数组/)
+  assert.throws(() => parseConfigValue("autoApprove", "maybe"), /无效的布尔值/)
+
+  assert.throws(() => setConfigValue(createDefaultConfig(), { scope: "bogus", key: "deviceName", value: "x" }), /未知配置作用域/)
+  assert.throws(() => setConfigValue(createDefaultConfig(), { scope: "project", key: "deviceName", value: "x" }), /需要指定项目/)
+  assert.throws(() => setConfigValue(createDefaultConfig(), { scope: "session", key: "deviceName", value: "x" }), /需要指定会话/)
+  const resetProject = resetConfigValue(createDefaultConfig(), { scope: "project", key: "autoApprove", projectHash: p1Hash })
+  assert.equal(resetProject.changed, false)
+  const resetSession = resetConfigValue(createDefaultConfig(), { scope: "session", key: "autoApprove", sessionID: "missing" })
+  assert.equal(resetSession.changed, false)
+  assert.throws(() => describeConfigField("notify.unknown"), /未知配置项/)
+})
+
+test("readConfig reports malformed JSON and writeConfig reports path errors", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "lark-bridge-config-errors-"))
+  try {
+    const badPath = join(dir, "bad.json")
+    await writeFile(badPath, "{ bad json")
+    await assert.rejects(() => readConfig(badPath, join(dir, "missing.json")), /无法读取配置文件/)
+    const blockingFile = join(dir, "blocking")
+    await writeFile(blockingFile, "not a directory")
+    await assert.rejects(() => writeConfig(createDefaultConfig(), join(blockingFile, "config.json")), /无法写入配置文件/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test("all user-facing config keys have metadata", () => {
   const keys = Object.keys(CONFIG_FIELDS)
   assert.equal(keys.length, 17)
