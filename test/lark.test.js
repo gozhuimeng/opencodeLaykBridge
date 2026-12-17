@@ -158,6 +158,38 @@ test("Lark client surfaces HTTP and network errors without leaking credentials",
   })
 })
 
+test("Lark client sends and replies to interactive card messages", async () => {
+  await withCredentials(async ({ credentialsFile }) => {
+    const calls = []
+    const fetchImpl = async (url, options) => {
+      calls.push({ url, options, body: options.body ? JSON.parse(options.body) : undefined })
+      if (url.includes("tenant_access_token")) {
+        return jsonResponse({ code: 0, tenant_access_token: "t-token", expire: 7200 })
+      }
+      return jsonResponse({ code: 0, data: { message_id: "om_card" } })
+    }
+    const client = createLarkClient({ fetchImpl })
+    const card = { schema: "2.0", body: { elements: [{ tag: "markdown", content: "hello" }] } }
+    const api = { apiBaseUrl: "https://open.feishu.cn", credentialsFile }
+    await client.sendCard(card, { ...api, chatId: "oc_override" })
+    await client.replyCard("om_original", card, api)
+
+    const sendCall = calls.find((call) => call.url.includes("/im/v1/messages?"))
+    assert.equal(sendCall.url, "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id")
+    assert.deepEqual(sendCall.body, {
+      receive_id: "oc_override",
+      msg_type: "interactive",
+      content: JSON.stringify(card),
+    })
+    const replyCall = calls.find((call) => call.url.includes("/reply"))
+    assert.equal(replyCall.url, "https://open.feishu.cn/open-apis/im/v1/messages/om_original/reply")
+    assert.deepEqual(replyCall.body, {
+      msg_type: "interactive",
+      content: JSON.stringify(card),
+    })
+  })
+})
+
 test("Lark client rejects incomplete credentials", async () => {
   const dir = await mkdtemp(join(tmpdir(), "lark-bridge-lark-empty-"))
   try {

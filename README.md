@@ -9,6 +9,7 @@ OpenCode 服务端插件：将 OpenCode 的任务、压缩与权限事件推送�
 - **飞书远程控制**：在飞书单聊或群聊中查看状态、列出会话、选择当前会话、发送指令、中断任务，以及查看和修改配置；群聊中默认需要 @机器人。
 - **灵活配置**：支持全局、项目和会话级配置覆盖，可为不同项目或会话单独调整通知、自动审批和设备标识等选项。
 - **多设备区分**：可为不同 OpenCode 实例设置设备名，在通知前缀中区分来源设备。
+- **卡片消息**：消息默认以飞书交互卡片展示，较长内容会自动折叠并可点击展开；可通过配置切换为普通文本消息。
 
 ## 快速开始
 
@@ -33,9 +34,11 @@ OpenCode 服务端插件：将 OpenCode 的任务、压缩与权限事件推送�
 
 ```json
 {
-  "plugins": ["@zephyr.m/opencode-lark-bridge"]
+  "plugins": ["@zephyr.m/opencode-lark-bridge@latest"]
 }
 ```
+
+使用 `@latest` 可跟随最新版本并自动更新；也可以固定版本，例如 `@0.2.0`。
 
 ### 3. 配置飞书凭据
 
@@ -72,6 +75,8 @@ OpenCode 服务端插件：将 OpenCode 的任务、压缩与权限事件推送�
   },
   "lark": {
     "enabled": true,
+    "useCard": true,
+    "cardPreviewLines": 4,
     "apiBaseUrl": "https://open.feishu.cn",
     "credentialsFile": "~/.config/opencode/secrets/lark-opencode.json"
   },
@@ -106,6 +111,8 @@ OpenCode 服务端插件：将 OpenCode 的任务、压缩与权限事件推送�
 | `notify.compactionFailed` | `true` | 会话压缩失败通知 |
 | `notify.interrupted` | `false` | 任务中断通知 |
 | `lark.enabled` | `true` | 飞书出站通知总开关 |
+| `lark.useCard` | `true` | 是否以飞书交互卡片发送通知和命令回复；关闭后使用普通文本消息 |
+| `lark.cardPreviewLines` | `4` | 卡片消息直接显示的正文预览行数（1-20），超出部分折叠 |
 | `lark.apiBaseUrl` | `https://open.feishu.cn` | 飞书 API 地址；国际版 Lark 使用 `https://open.larksuite.com` |
 | `lark.credentialsFile` | `~/.config/opencode/secrets/lark-opencode.json` | 飞书凭据文件路径 |
 | `inbound.enabled` | `false` | 是否启用飞书长连接接收消息并执行远程命令 |
@@ -191,6 +198,16 @@ OpenCode 服务端插件：将 OpenCode 的任务、压缩与权限事件推送�
 ## 通知格式
 
 通知前缀：`deviceName` 未配置时显示 `[opencode]`，配置后显示 `[opencode@设备名]`。通知仅在 `lark.enabled: true` 时发送；过长内容会截断（最多 800 字符）。
+
+### 卡片消息与普通文本
+
+默认启用卡片消息（`lark.useCard: true`）：
+
+- 消息第一行作为卡片标题，其余内容以 Markdown 显示；
+- 正文默认直接显示前 4 行（可通过 `lark.cardPreviewLines` 设置为 1-20 行），超出部分放入默认收起的折叠面板，标题显示剩余行数，点击可展开；内容不会删除；
+- 关闭 `lark.useCard`（`/config set lark.useCard false`）后，通知和命令回复改为普通文本消息。
+
+以下为通知内容的文本格式；卡片模式使用相同的标题、会话、项目和详细内容。
 
 任务完成：
 

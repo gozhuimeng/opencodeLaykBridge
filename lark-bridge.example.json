@@ -14,6 +14,8 @@
   },
   "lark": {
     "enabled": true,
+    "useCard": true,
+    "cardPreviewLines": 4,
     "apiBaseUrl": "https://open.feishu.cn",
     "credentialsFile": "~/.config/opencode/secrets/lark-opencode.json"
   },

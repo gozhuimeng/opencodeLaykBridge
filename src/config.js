@@ -1,5 +1,6 @@
 import { readFile, writeFile, rename, mkdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { CARD_PREVIEW_LINES } from "./cards.js"
 import * as paths from "./paths.js"
 export { CONFIG_ROOT, CONFIG_PATH, LEGACY_CONFIG_PATH, expandHome, resolveConfigPath } from "./paths.js"
 
@@ -27,9 +28,14 @@ const DEFAULT_NOTIFY = {
 
 const DEFAULT_LARK = {
   enabled: true,
+  useCard: true,
+  cardPreviewLines: CARD_PREVIEW_LINES,
   apiBaseUrl: "https://open.feishu.cn",
   credentialsFile: "~/.config/opencode/secrets/lark-opencode.json",
 }
+
+const CARD_PREVIEW_LINES_MIN = 1
+const CARD_PREVIEW_LINES_MAX = 20
 
 const DEFAULT_INBOUND = {
   enabled: false,
@@ -129,6 +135,25 @@ export const CONFIG_FIELDS = {
     default: true,
     description: "是否启用飞书出站通知。",
     examples: ["/config set lark.enabled false"],
+    scopes: ALL_SCOPES,
+  },
+  "lark.useCard": {
+    type: "boolean",
+    default: true,
+    description: "是否以飞书交互卡片发送消息；开启后长内容会自动折叠，关闭后使用普通文本消息。",
+    examples: ["/config set lark.useCard false", "/config set lark.useCard true"],
+    notes: "卡片模式下消息第一行作为卡片标题，较长内容保留全文并折叠在可展开面板中",
+    scopes: ALL_SCOPES,
+  },
+  "lark.cardPreviewLines": {
+    type: "integer",
+    default: CARD_PREVIEW_LINES,
+    min: CARD_PREVIEW_LINES_MIN,
+    max: CARD_PREVIEW_LINES_MAX,
+    unit: "行",
+    description: "卡片消息中直接展示的正文预览行数，超出部分折叠，点击可展开完整内容。",
+    examples: ["/config set lark.cardPreviewLines 3", "/config set lark.cardPreviewLines 8"],
+    notes: "范围 1-20 行，仅影响正文超过该行数的卡片消息",
     scopes: ALL_SCOPES,
   },
   "lark.apiBaseUrl": {
@@ -248,6 +273,13 @@ export function normalizeConfig(raw) {
 
   const larkInput = isObject(input.lark) ? input.lark : {}
   config.lark.enabled = normalizeBoolean(larkInput.enabled, config.lark.enabled)
+  config.lark.useCard = normalizeBoolean(larkInput.useCard, config.lark.useCard)
+  if (typeof larkInput.cardPreviewLines === "number" && Number.isInteger(larkInput.cardPreviewLines)) {
+    config.lark.cardPreviewLines = Math.min(
+      CARD_PREVIEW_LINES_MAX,
+      Math.max(CARD_PREVIEW_LINES_MIN, larkInput.cardPreviewLines),
+    )
+  }
   config.lark.apiBaseUrl = normalizeString(larkInput.apiBaseUrl, config.lark.apiBaseUrl).replace(/\/+$/, "")
   config.lark.credentialsFile = normalizeString(larkInput.credentialsFile, config.lark.credentialsFile)
 

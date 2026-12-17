@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises"
+import { createMessageCard } from "./cards.js"
 import { CONFIG_PATH, readConfig, resolveConfigPath } from "./config.js"
 import { createCommandHandler } from "./commands.js"
 import { createLarkClient } from "./lark.js"
@@ -37,14 +38,24 @@ async function sendReply(larkClient, message, text, config, logger) {
     apiBaseUrl: config.lark.apiBaseUrl,
     credentialsFile: config.lark.credentialsFile,
   }
+  const useCard = config.lark?.useCard !== false
+  const card = useCard ? createMessageCard(text, { previewLines: config.lark?.cardPreviewLines }) : undefined
   try {
-    await larkClient.replyText(message.message_id, text, options)
+    if (useCard && typeof larkClient.replyCard === "function") {
+      await larkClient.replyCard(message.message_id, card, options)
+    } else {
+      await larkClient.replyText(message.message_id, text, options)
+    }
     return
   } catch (error) {
     logger?.error?.(`[opencode-lark-bridge] reply failed, fallback to send: ${error?.message || "unknown error"}`)
   }
   try {
-    await larkClient.sendText(text, { ...options, chatId: message.chat_id })
+    if (useCard && typeof larkClient.sendCard === "function") {
+      await larkClient.sendCard(card, { ...options, chatId: message.chat_id })
+    } else {
+      await larkClient.sendText(text, { ...options, chatId: message.chat_id })
+    }
   } catch (error) {
     logger?.error?.(`[opencode-lark-bridge] fallback send failed: ${error?.message || "unknown error"}`)
   }

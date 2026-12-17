@@ -1,4 +1,5 @@
 import { basename } from "node:path"
+import { createMessageCard } from "./cards.js"
 import { CONFIG_PATH, getEffectiveConfig, readConfig } from "./config.js"
 import { createNotification, renderNotification } from "./notifications.js"
 import { normalizeDirectory, projectHash } from "./paths.js"
@@ -105,11 +106,19 @@ export async function handleOpenCodeEvent({
   const sendNotification = async (notification, effective) => {
     if (!effective?.lark?.enabled) return
     const text = renderNotification(notification)
+    const options = {
+      apiBaseUrl: effective.lark.apiBaseUrl,
+      credentialsFile: effective.lark.credentialsFile,
+    }
     try {
-      await larkClient.sendText(text, {
-        apiBaseUrl: effective.lark.apiBaseUrl,
-        credentialsFile: effective.lark.credentialsFile,
-      })
+      if (effective.lark.useCard !== false && typeof larkClient.sendCard === "function") {
+        await larkClient.sendCard(
+          createMessageCard(text, { previewLines: effective.lark.cardPreviewLines }),
+          options,
+        )
+      } else {
+        await larkClient.sendText(text, options)
+      }
     } catch (error) {
       logger?.error?.(`[opencode-lark-bridge] ${error?.message || "send failed"}`)
     }

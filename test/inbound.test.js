@@ -241,6 +241,95 @@ test("inbound processor ignores disabled config and disallowed chats", async () 
   )
 })
 
+test("inbound processor replies with cards by default and text when disabled", async () => {
+  await withInboundConfig(undefined, async ({ configPath }) => {
+    const cards = []
+    const texts = []
+    const larkClient = {
+      replyCard: async (...args) => cards.push(args),
+      sendCard: async (...args) => cards.push(args),
+      replyText: async (...args) => texts.push(args),
+      sendText: async (...args) => texts.push(args),
+      getBotOpenId: async () => "ou_bot",
+    }
+    const longReply = ["[opencode] 长内容", ...Array.from({ length: 10 }, (_, index) => `第 ${index + 1} 行`)].join("\n")
+    const processor = createInboundProcessor({
+      configPath,
+      larkClient,
+      handleCommand: async () => longReply,
+    })
+    await processor(p2pEvent("/status"))
+    assert.equal(texts.length, 0)
+    assert.equal(cards.length, 1)
+    const [messageID, card, options] = cards[0]
+    assert.equal(messageID, "om_1")
+    assert.equal(options.apiBaseUrl, "https://open.feishu.cn")
+    assert.equal(card.schema, "2.0")
+    assert.equal(card.header.title.content, "[opencode] 长内容")
+    assert.equal(card.body.elements[1].tag, "collapsible_panel")
+    assert.equal(card.body.elements[1].expanded, false)
+    assert.equal(card.body.elements[1].header.title.content, "展开剩余 6 行（共 10 行）")
+  })
+
+  await withInboundConfig(
+    (config) => {
+      config.lark.useCard = false
+    },
+    async ({ configPath }) => {
+      const cards = []
+      const texts = []
+      const larkClient = {
+        replyCard: async (...args) => cards.push(args),
+        sendCard: async (...args) => cards.push(args),
+        replyText: async (...args) => texts.push(args),
+        sendText: async (...args) => texts.push(args),
+        getBotOpenId: async () => "ou_bot",
+      }
+      const processor = createInboundProcessor({
+        configPath,
+        larkClient,
+        handleCommand: async () => "[opencode] plain reply",
+      })
+      await processor(p2pEvent("/status"))
+      assert.equal(cards.length, 0)
+      assert.equal(texts.length, 1)
+      assert.equal(texts[0][0], "om_1")
+      assert.equal(texts[0][1], "[opencode] plain reply")
+    },
+  )
+})
+
+test("inbound card reply falls back to sending a card when reply fails", async () => {
+  await withInboundConfig(undefined, async ({ configPath }) => {
+    const cards = []
+    const logs = []
+    const larkClient = {
+      replyCard: async () => {
+        throw new Error("reply failed")
+      },
+      sendCard: async (...args) => cards.push(args),
+      replyText: async () => {
+        throw new Error("reply text should not be used")
+      },
+      sendText: async () => {
+        throw new Error("send text should not be used")
+      },
+      getBotOpenId: async () => "ou_bot",
+    }
+    const processor = createInboundProcessor({
+      configPath,
+      larkClient,
+      handleCommand: async () => "[opencode] fallback card",
+      logger: { error: (line) => logs.push(line) },
+    })
+    await processor(p2pEvent("/status"))
+    assert.equal(cards.length, 1)
+    assert.equal(cards[0][0].schema, "2.0")
+    assert.equal(cards[0][1].chatId, "oc_chat")
+    assert.ok(logs.some((line) => line.includes("reply failed")))
+  })
+})
+
 test("inbound processor falls back to sendText when reply fails", async () => {
   await withInboundConfig(undefined, async ({ configPath }) => {
     const sent = []

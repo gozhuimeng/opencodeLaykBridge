@@ -465,6 +465,64 @@ test("session failure falls back from string errors to error type", async () => 
   })
 })
 
+test("notifications use cards by default and plain text when lark.useCard is disabled", async () => {
+  await withConfig(undefined, async (configPath) => {
+    const { ctx } = createContext()
+    const cards = []
+    const texts = []
+    const larkClient = {
+      sendCard: async (card) => cards.push(card),
+      sendText: async (text) => texts.push(text),
+    }
+    await handleOpenCodeEvent({
+      event: { type: "session.execution.succeeded", data: { sessionID: session.id } },
+      ctx,
+      larkClient,
+      configPath,
+      directory: "/work/project-one",
+    })
+    assert.equal(cards.length, 1)
+    assert.equal(texts.length, 0)
+    assert.deepEqual(cards[0], {
+      schema: "2.0",
+      header: { title: { tag: "plain_text", content: "[opencode@laptop] 任务完成" } },
+      body: {
+        elements: [
+          {
+            tag: "markdown",
+            content: "会话：测试会话\n项目：project-one\nID：ses_test",
+          },
+        ],
+      },
+    })
+  })
+
+  await withConfig(
+    (config) => {
+      config.lark.useCard = false
+    },
+    async (configPath) => {
+      const { ctx } = createContext()
+      const cards = []
+      const texts = []
+      const larkClient = {
+        sendCard: async (card) => cards.push(card),
+        sendText: async (text) => texts.push(text),
+      }
+      await handleOpenCodeEvent({
+        event: { type: "session.execution.succeeded", data: { sessionID: session.id } },
+        ctx,
+        larkClient,
+        configPath,
+        directory: "/work/project-one",
+      })
+      assert.equal(cards.length, 0)
+      assert.equal(texts.length, 1)
+      assert.match(texts[0], /^\[opencode@laptop\] 任务完成\n/)
+    },
+  )
+})
+
 test("notification failures do not throw", async () => {
   await withConfig(undefined, async (configPath) => {
     const { ctx } = createContext()

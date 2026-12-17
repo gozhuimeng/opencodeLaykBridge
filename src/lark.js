@@ -107,23 +107,39 @@ export function createLarkClient({ fetchImpl = globalThis.fetch, timeoutMs = DEF
     return data
   }
 
-  async function sendText(text, { apiBaseUrl, credentialsFile, chatId }) {
+  async function sendByType(msgType, content, { apiBaseUrl, credentialsFile, chatId }) {
     const credentials = await readCredentials(credentialsFile)
     const token = await tenantToken({ apiBaseUrl, credentials })
     return sendMessage(apiBaseUrl, token, "/open-apis/im/v1/messages?receive_id_type=chat_id", {
       receive_id: chatId || credentials.chat_id,
-      msg_type: "text",
-      content: JSON.stringify({ text }),
+      msg_type: msgType,
+      content: JSON.stringify(content),
     })
   }
 
-  async function replyText(messageId, text, { apiBaseUrl, credentialsFile }) {
+  async function replyByType(messageId, msgType, content, { apiBaseUrl, credentialsFile }) {
     const credentials = await readCredentials(credentialsFile)
     const token = await tenantToken({ apiBaseUrl, credentials })
     return sendMessage(apiBaseUrl, token, `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reply`, {
-      msg_type: "text",
-      content: JSON.stringify({ text }),
+      msg_type: msgType,
+      content: JSON.stringify(content),
     })
+  }
+
+  async function sendText(text, options) {
+    return sendByType("text", { text }, options)
+  }
+
+  async function sendCard(card, options) {
+    return sendByType("interactive", card, options)
+  }
+
+  async function replyText(messageId, text, options) {
+    return replyByType(messageId, "text", { text }, options)
+  }
+
+  async function replyCard(messageId, card, options) {
+    return replyByType(messageId, "interactive", card, options)
   }
 
   const botCache = new Map()
@@ -147,7 +163,7 @@ export function createLarkClient({ fetchImpl = globalThis.fetch, timeoutMs = DEF
     return data.bot.open_id
   }
 
-  return { sendText, replyText, getBotOpenId, _tokenCache: tokenCache }
+  return { sendText, replyText, sendCard, replyCard, getBotOpenId, _tokenCache: tokenCache }
 }
 
 export { expandHome }

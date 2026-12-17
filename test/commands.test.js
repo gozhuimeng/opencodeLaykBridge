@@ -217,7 +217,7 @@ test("config help supports hierarchical discovery", async () => {
     assert.match(root, /^\[opencode\] 配置项帮助/)
     assert.match(root, /autoApprove（布尔值，默认值：false）/)
     assert.match(root, /notify\.\*（8 项）：permission、autoApproved、completion、failure、compactionStarted、compactionEnded、compactionFailed、interrupted/)
-    assert.match(root, /lark\.\*（3 项）：enabled、apiBaseUrl、credentialsFile/)
+    assert.match(root, /lark\.\*（5 项）：enabled、useCard、cardPreviewLines、apiBaseUrl、credentialsFile/)
     assert.match(root, /inbound\.\*（4 项）：enabled、allowedOpenIds、allowedChatIds、allowConfigChanges/)
     assert.match(root, /\/config help <分组>/)
 
@@ -243,6 +243,8 @@ test("config help supports hierarchical discovery", async () => {
     const alias = await handler("/config help lark")
     assert.match(alias, /^\[opencode\] 配置项帮助 · lark/)
     assert.match(alias, /lark\.apiBaseUrl：/)
+    assert.match(alias, /lark\.useCard：/)
+    assert.match(alias, /lark\.cardPreviewLines：/)
 
     const unknown = await handler("/config help nonexistent")
     assert.match(unknown, /配置帮助查询失败\n原因：未知配置分组或配置项：nonexistent/)

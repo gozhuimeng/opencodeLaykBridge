@@ -1,18 +1,18 @@
 {
   "name": "@zephyr.m/opencode-lark-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenCode server plugin that sends session notifications to a Lark/Feishu app bot and can auto-approve permission requests",
   "type": "module",
   "license": "MIT",
   "author": "Zephyr.M.",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git@github.com:gozhuimeng/opencodeLaykBridge.git"
   },
   "main": "./dist/index.js",
-  "exports": {
-    ".": "./dist/index.js"
-  },
   "files": [
     "dist",
     "README.md",

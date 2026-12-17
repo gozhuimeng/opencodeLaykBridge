@@ -53,6 +53,8 @@ test("normalizeConfig migrates legacy fields and legacy project directories", ()
     interrupted: false,
   })
   assert.equal(config.lark.apiBaseUrl, "https://open.feishu.cn")
+  assert.equal(config.lark.useCard, true)
+  assert.equal(config.lark.cardPreviewLines, 4)
   assert.deepEqual(config.inbound, {
     enabled: false,
     allowedOpenIds: [],
@@ -237,11 +239,26 @@ test("compaction and interruption notification keys are case-insensitive and nor
       compactionFailed: false,
       interrupted: true,
     },
+    lark: {
+      useCard: false,
+      cardPreviewLines: 2,
+    },
   })
   assert.equal(config.notify.compactionStarted, true)
   assert.equal(config.notify.compactionEnded, true)
   assert.equal(config.notify.compactionFailed, false)
   assert.equal(config.notify.interrupted, true)
+  assert.equal(config.lark.useCard, false)
+  assert.equal(config.lark.cardPreviewLines, 2)
+  assert.equal(resolveConfigKey("LARK.USECARD"), "lark.useCard")
+  assert.equal(resolveConfigKey("lark.cardpreviewlines"), "lark.cardPreviewLines")
+  assert.equal(parseConfigValue("lark.usecard", "OFF"), false)
+  assert.equal(parseConfigValue("lark.cardPreviewLines", "3"), 3)
+  assert.throws(() => parseConfigValue("lark.cardPreviewLines", "0"), /超出范围：0/)
+  assert.throws(() => parseConfigValue("lark.cardPreviewLines", "21"), /超出范围：21/)
+  assert.equal(normalizeConfig({ lark: { cardPreviewLines: 3.5 } }).lark.cardPreviewLines, 4)
+  assert.equal(normalizeConfig({ lark: { cardPreviewLines: 99 } }).lark.cardPreviewLines, 20)
+  assert.equal(normalizeConfig({ lark: { cardPreviewLines: 0 } }).lark.cardPreviewLines, 1)
 
   setConfigValue(config, { scope: "global", key: "NOTIFY.COMPACTIONENDED", value: false })
   assert.equal(config.notify.compactionEnded, false)
@@ -293,7 +310,7 @@ test("readConfig reports malformed JSON and writeConfig reports path errors", as
 
 test("all user-facing config keys have metadata", () => {
   const keys = Object.keys(CONFIG_FIELDS)
-  assert.equal(keys.length, 17)
+  assert.equal(keys.length, 19)
   for (const key of keys) {
     const field = CONFIG_FIELDS[key]
     assert.ok(field.description)
